@@ -245,6 +245,132 @@ fun T_AssertIdentity(t: ^testing.Test, m: List[F32], label: String) {
 	T_AssertF32List(t, m, expected, label)
 }
 
+fun T_PrettyTriangleGltf() -> String {
+	let uri = T_DataUri(T_TriangleBuffer())
+	let sb = StringBuilder.New()
+	sb.Append("{\n")
+	sb.Append("  \"asset\": {\n")
+	sb.Append("    \"version\": \"2.0\",\n")
+	sb.Append("    \"generator\": \"pretty-test\",\n")
+	sb.Append("    \"extras\": { }\n")
+	sb.Append("  },\n")
+	sb.Append("  \"extensionsUsed\": [ ],\n")
+	sb.Append("  \"scene\": 0,\n")
+	sb.Append("  \"scenes\": [\n")
+	sb.Append("    {\n")
+	sb.Append("      \"name\": \"main\",\n")
+	sb.Append("      \"nodes\": [0]\n")
+	sb.Append("    }\n")
+	sb.Append("  ],\n")
+	sb.Append("  \"nodes\": [\n")
+	sb.Append("    {\n")
+	sb.Append("      \"name\": \"root\",\n")
+	sb.Append("      \"mesh\": 0\n")
+	sb.Append("    }\n")
+	sb.Append("  ],\n")
+	sb.Append("  \"meshes\": [\n")
+	sb.Append("    {\n")
+	sb.Append("      \"name\": \"tri\",\n")
+	sb.Append("      \"primitives\": [\n")
+	sb.Append("        {\n")
+	sb.Append("          \"attributes\": {\n")
+	sb.Append("            \"POSITION\": 0\n")
+	sb.Append("          },\n")
+	sb.Append("          \"indices\": 1,\n")
+	sb.Append("          \"material\": 0\n")
+	sb.Append("        }\n")
+	sb.Append("      ]\n")
+	sb.Append("    }\n")
+	sb.Append("  ],\n")
+	sb.Append("  \"materials\": [\n")
+	sb.Append("    {\n")
+	sb.Append("      \"name\": \"mat\",\n")
+	sb.Append("      \"pbrMetallicRoughness\": {\n")
+	sb.Append("        \"baseColorFactor\": [0.25, 0.5, 0.75, 1.0],\n")
+	sb.Append("        \"metallicFactor\": 0.5,\n")
+	sb.Append("        \"roughnessFactor\": 0.75\n")
+	sb.Append("      }\n")
+	sb.Append("    }\n")
+	sb.Append("  ],\n")
+	sb.Append("  \"accessors\": [\n")
+	sb.Append("    {\n")
+	sb.Append("      \"bufferView\": 0,\n")
+	sb.Append("      \"componentType\": 5126,\n")
+	sb.Append("      \"count\": 3,\n")
+	sb.Append("      \"type\": \"VEC3\"\n")
+	sb.Append("    },\n")
+	sb.Append("    {\n")
+	sb.Append("      \"bufferView\": 1,\n")
+	sb.Append("      \"componentType\": 5123,\n")
+	sb.Append("      \"count\": 3,\n")
+	sb.Append("      \"type\": \"SCALAR\"\n")
+	sb.Append("    }\n")
+	sb.Append("  ],\n")
+	sb.Append("  \"bufferViews\": [\n")
+	sb.Append("    {\n")
+	sb.Append("      \"buffer\": 0,\n")
+	sb.Append("      \"byteOffset\": 0,\n")
+	sb.Append("      \"byteLength\": 36\n")
+	sb.Append("    },\n")
+	sb.Append("    {\n")
+	sb.Append("      \"buffer\": 0,\n")
+	sb.Append("      \"byteOffset\": 36,\n")
+	sb.Append("      \"byteLength\": 6\n")
+	sb.Append("    }\n")
+	sb.Append("  ],\n")
+	sb.Append("  \"buffers\": [\n")
+	sb.Append("    {\n")
+	sb.Append("      \"byteLength\": 42,\n")
+	sb.Append("      \"uri\": \"" + uri + "\"\n")
+	sb.Append("    }\n")
+	sb.Append("  ]\n")
+	sb.Append("}\n")
+	sb.Build()
+}
+
+fun T_Loader900(uri: String) -> ?List[U8] {
+	if uri == "big.bin" { return .Some(T_MakeZeroBytes(900)) }
+	.None
+}
+
+fun T_GridJson(indexCount: I64, totalBytes: I64) -> String {
+	"{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{\"name\":\"grid\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":10000,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":" + I64ToString(indexCount) + ",\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":120000},{\"buffer\":0,\"byteOffset\":120000,\"byteLength\":" + I64ToString(indexCount * 2) + "}],\"buffers\":[{\"byteLength\":" + I64ToString(totalBytes) + "}]}"
+}
+
+fun T_GridBin(width: I64, height: I64) -> List[U8] {
+	let out = List[U8].WithCapacity(width * height * 12 + (width - 1) * (height - 1) * 12)
+	var y: I64 = 0
+	for y < height {
+		var x: I64 = 0
+		for x < width {
+			T_AppendF32LE(out, x as F32)
+			T_AppendF32LE(out, y as F32)
+			T_AppendF32LE(out, 0.0 as F32)
+			x += 1
+		}
+		y += 1
+	}
+	y = 0
+	for y < height - 1 {
+		var x: I64 = 0
+		for x < width - 1 {
+			let i0 = y * width + x
+			let i1 = i0 + 1
+			let i2 = i0 + width
+			let i3 = i2 + 1
+			T_AppendU16LE(out, i0 as U16)
+			T_AppendU16LE(out, i2 as U16)
+			T_AppendU16LE(out, i1 as U16)
+			T_AppendU16LE(out, i1 as U16)
+			T_AppendU16LE(out, i2 as U16)
+			T_AppendU16LE(out, i3 as U16)
+			x += 1
+		}
+		y += 1
+	}
+	out
+}
+
 // --- Valid asset tests ---
 
 @Test
@@ -598,6 +724,124 @@ fun T_SliceF32(vals: List[F32], start: I64, length: I64) -> List[F32] {
 }
 
 @Test
+fun TestPrettyPrintedGltfJsonWithWhitespace(t: ^testing.Test) {
+	let lim = Limits.Default()
+	let doc = T_PrettyTriangleGltf()
+	let bytes = T_StringToBytes(doc)
+	let asset = T_MustLoad(t, "pretty gltf Load", bytes, lim)
+	t.Equal(asset.meshes.Len(), 1)
+	t.Equal(asset.meshes[0].name, "tri")
+	let prim = asset.meshes[0].primitives[0]
+	t.Equal(prim.vertexCount, 3)
+	T_AssertF32List(t, prim.positions, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], "pretty positions")
+	t.Equal(prim.indices.Len(), 3)
+	t.Assert(prim.indexed, "pretty indexed")
+	t.Equal(asset.materials.Len(), 1)
+	t.Assert(T_Near(asset.materials[0].metallicFactor, 0.5), "pretty metallicFactor")
+	t.Assert(T_Near(asset.materials[0].roughnessFactor, 0.75), "pretty roughnessFactor")
+	match LoadGltf(bytes, lim) {
+		.Ok(a) => t.Equal(a.meshes[0].primitives[0].indices.Len(), 3)
+		.Err(e) => t.Fail("LoadGltf pretty failed: " + e.ToString())
+	}
+	let padded = T_StringToBytes(" \r\n\t" + doc + "\n\t  \r\n")
+	match LoadGltf(padded, lim) {
+		.Ok(a) => t.Equal(a.meshes[0].name, "tri")
+		.Err(e) => t.Fail("LoadGltf root-padded pretty failed: " + e.ToString())
+	}
+	// Malformed whitespace-separated JSON must still be rejected.
+	T_ExpectLoadErr(t, "pretty json missing comma", Load(T_StringToBytes("{\n \"asset\": {\n \"version\": \"2.0\"\n }\n \"scene\": 0\n}"), lim), .Parse)
+	T_ExpectLoadErr(t, "pretty json trailing comma", Load(T_StringToBytes("{\n \"asset\": {\n \"version\": \"2.0\"\n },\n \"scenes\": [\n 1,\n ]\n}"), lim), .Parse)
+	T_ExpectLoadErr(t, "pretty json missing value", Load(T_StringToBytes("{\n \"asset\": {\n \"version\": \"2.0\"\n },\n \"scene\":\n }"), lim), .Parse)
+	T_ExpectLoadErr(t, "pretty json missing colon", Load(T_StringToBytes("{\n \"asset\"\n {\n \"version\": \"2.0\"\n }\n}"), lim), .Parse)
+	T_ExpectLoadErr(t, "pretty json missing comma in array", Load(T_StringToBytes("""
+		{
+		 "asset": {
+		 "version": "2.0"
+		 },
+		 "scenes": [
+		 [ ]
+		 [ ]
+		 ]
+		}
+		"""), lim), .Parse)
+}
+
+@Test
+fun TestDecodedOutputBudgetPrecheck(t: ^testing.Test) {
+	// 20 vertices: POSITION VEC3 = 240 decoded bytes; each MAT4 = 1280 decoded bytes.
+	// With maxBytes 4096 the cumulative decoded budget must reject before allocating all 8.
+	let accsStart = "\"accessors\":[{\"componentType\":5126,\"count\":20,\"type\":\"VEC3\"}"
+	var accs = accsStart
+	var i: I64 = 0
+	for i < 8 {
+		accs = accs + ",{\"componentType\":5126,\"count\":20,\"type\":\"MAT4\"}"
+		i += 1
+	}
+	accs = accs + "]"
+	let attrs = "\"POSITION\":0,\"M0\":1,\"M1\":2,\"M2\":3,\"M3\":4,\"M4\":5,\"M5\":6,\"M6\":7,\"M7\":8"
+	let doc = "{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{\"primitives\":[{\"attributes\":{" + attrs + "}}]}]," + accs + "}"
+	t.Assert(T_StringToBytes(doc).Len() < 4096, "MAT4 adversarial doc should fit small maxBytes")
+	T_ExpectLoadErr(t, "zero-filled MAT4 decoded budget exceeded", Load(T_StringToBytes(doc), Limits{ maxBytes: 4096 }), .LimitExceeded)
+
+	let idxDoc = "{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"accessors\":[{\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"},{\"componentType\":5123,\"count\":200,\"type\":\"SCALAR\"}]}"
+	t.Assert(T_StringToBytes(idxDoc).Len() < 500, "indices adversarial doc should fit small maxBytes")
+	T_ExpectLoadErr(t, "zero-filled indices decoded budget exceeded", Load(T_StringToBytes(idxDoc), Limits{ maxBytes: 500 }), .LimitExceeded)
+}
+
+@Test
+fun TestDataUriAndExternalBudgetPrechecks(t: ^testing.Test) {
+	let missingDoc = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":600,\"uri\":\"missing.bin\"}]}")
+	// The declared byteLength is checked before calling the loader (otherwise this would be .Io).
+	T_ExpectLoadErr(t, "external declared byteLength exceeds budget before loader", LoadWithLoader(missingDoc, T_MissingLoader, Limits{ maxBytes: 500 }), .LimitExceeded)
+
+	let dataUri = T_DataUri(T_MakeZeroBytes(150))
+	let doc = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":900,\"uri\":\"big.bin\"},{\"byteLength\":10,\"uri\":\"" + dataUri + "\"}]}"
+	let docBytes = T_StringToBytes(doc)
+	t.Assert(docBytes.Len() < 1000, "data uri budget doc should fit maxBytes 1000")
+	// First buffer charges 900; remaining=100. Second data URI declares 10 but decodes to 150 > 100.
+	T_ExpectLoadErr(t, "data uri decoded size exceeds remaining budget", LoadWithLoader(docBytes, T_Loader900, Limits{ maxBytes: 1000 }), .LimitExceeded)
+	// Same document fits once the cumulative budget can cover 900 + 150 bytes.
+	let ok = T_MustLoadWithLoader(t, "data uri within remaining budget", docBytes, T_Loader900, Limits{ maxBytes: 1200 })
+	t.Equal(ok.meshes.Len(), 0)
+	t.Equal(ok.images.Len(), 0)
+}
+
+@Test
+fun TestGrid10000VerticesDecodeRegression(t: ^testing.Test) {
+	let width: I64 = 100
+	let height: I64 = 100
+	let indexCount: I64 = (width - 1) * (height - 1) * 6
+	let bin = T_GridBin(width, height)
+	t.Equal(bin.Len(), width * height * 12 + indexCount * 2)
+	let json = T_GridJson(indexCount, bin.Len())
+	let asset = T_MustLoad(t, "10k grid", T_BuildGlb(json, bin, true), Limits.Default())
+	t.Equal(asset.meshes.Len(), 1)
+	t.Equal(asset.meshes[0].name, "grid")
+	let prim = asset.meshes[0].primitives[0]
+	t.Equal(prim.vertexCount, 10000)
+	t.Equal(prim.positions.Len(), 30000)
+	t.Equal(prim.indices.Len(), indexCount)
+	t.Assert(prim.indexed, "grid indexed")
+	T_AssertF32List(t, T_SliceF32(prim.positions, 0, 3), [0.0, 0.0, 0.0], "grid first vertex")
+	T_AssertF32List(t, T_SliceF32(prim.positions, 1234 * 3, 3), [34.0, 12.0, 0.0], "grid vertex 1234")
+	T_AssertF32List(t, T_SliceF32(prim.positions, 5000 * 3, 3), [0.0, 50.0, 0.0], "grid vertex 5000")
+	T_AssertF32List(t, T_SliceF32(prim.positions, 9999 * 3, 3), [99.0, 99.0, 0.0], "grid last vertex")
+	let expectedFirst: List[I64] = [0, 100, 1, 1, 100, 101]
+	var fi: I64 = 0
+	for fi < expectedFirst.Len() {
+		t.Equal(prim.indices[fi] as I64, expectedFirst[fi], "grid first indices")
+		fi += 1
+	}
+	let lastStart = prim.indices.Len() - 6
+	let expectedLast: List[I64] = [9898, 9998, 9899, 9899, 9998, 9999]
+	var li: I64 = 0
+	for li < expectedLast.Len() {
+		t.Equal(prim.indices[lastStart + li] as I64, expectedLast[li], "grid last indices")
+		li += 1
+	}
+}
+
+@Test
 fun TestLimitsDefaultsAndValidation(t: ^testing.Test) {
 	let lim = Limits.Default()
 	t.Equal(lim.maxBytes, DEFAULT_MAX_BYTES)
@@ -803,10 +1047,17 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 	// Misaligned accessor offset.
 	let accMisaligned = "\"accessors\":[{\"bufferView\":0,\"byteOffset\":2,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}]"
 	T_ExpectLoadErr(t, "accessor misaligned offset", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accMisaligned + "," + view36)), lim), .InvalidFormat)
+	// Accessor byteOffset itself must be component-aligned even when view.byteOffset makes the sum aligned.
+	let viewOffset2 = "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":2,\"byteLength\":36}]"
+	T_ExpectLoadErr(t, "accessor unaligned byteOffset with aligned absolute offset", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accMisaligned + "," + viewOffset2)), lim), .InvalidFormat)
 
 	// normalized=true on FLOAT is invalid.
 	let accNormFloat = "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"normalized\":true,\"count\":1,\"type\":\"VEC3\"}]"
 	T_ExpectLoadErr(t, "normalized float accessor", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accNormFloat + "," + view36)), lim), .InvalidFormat)
+
+	// normalized=true on UNSIGNED_INT is invalid per glTF 2.0.
+	let accNormU32 = "\"accessors\":[{\"bufferView\":0,\"componentType\":5125,\"normalized\":true,\"count\":1,\"type\":\"SCALAR\"}]"
+	T_ExpectLoadErr(t, "normalized unsigned int accessor", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accNormU32 + "," + view36)), lim), .InvalidFormat)
 
 	// Unsupported componentType / accessor type / sparse.
 	let accByte = "\"accessors\":[{\"bufferView\":0,\"componentType\":5120,\"count\":1,\"type\":\"VEC3\"}]"

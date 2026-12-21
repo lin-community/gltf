@@ -117,10 +117,14 @@ fun ResolveBuffers(rawBuffers: List[RawBuffer], isGlb: Bool, glbBin: ?List[U8], 
 		if b.byteLength < 0 {
 			return .Err(GltfError.New(.InvalidFormat, ctx + ".byteLength must be non-negative"))
 		}
+		let remaining = budget.RemainingResourceBytes()
+		if b.byteLength > remaining {
+			return .Err(GltfError.New(.LimitExceeded, ctx + ": declared byteLength exceeds remaining maxBytes budget"))
+		}
 		var loaded: List[U8] = []
 		match b.uri {
 			.Some(uri) => {
-				loaded = try ResolveUriResource(uri, loader, hasLoader, ctx)
+				loaded = try ResolveUriResource(uri, loader, hasLoader, ctx, remaining)
 			}
 			.None => {
 				if isGlb && i == 0 {
@@ -147,11 +151,10 @@ fun ResolveBuffers(rawBuffers: List[RawBuffer], isGlb: Bool, glbBin: ?List[U8], 
 
 fun CopyBufferRange(data: List[U8], start: I64, length: I64) -> List[U8] {
 	let out = List[U8].WithCapacity(length)
-	var i: I64 = 0
-	for i < length {
-		out.Push(data[start + i])
-		i += 1
+	if start < 0 || length < 0 || start > data.Len() || length > data.Len() - start {
+		return out
 	}
+	out.AppendSlice(data[start..start + length])
 	out
 }
 
@@ -190,7 +193,8 @@ fun ResolveImages(rawImages: List[RawImage], rawViews: List[RawBufferView], buff
 			bytes = CopyBufferRange(buffers[view.buffer].bytes, view.byteOffset, view.byteLength)
 		} else if let .Some(uri) = img.uri {
 			uriText = uri
-			bytes = try ResolveUriResource(uri, loader, hasLoader, ctx)
+			let remaining = budget.RemainingResourceBytes()
+			bytes = try ResolveUriResource(uri, loader, hasLoader, ctx, remaining)
 			try budget.ChargeResourceBytes(bytes.Len(), ctx)
 			if mimeType.Len() == 0 {
 				mimeType = DataUriMimeType(uri)
@@ -408,7 +412,7 @@ fun BuildMeshes(rawMeshes: List[RawMesh], rawAccessors: List[RawAccessor], rawVi
 			for ai < prim.attributes.Len() {
 				let a = prim.attributes[ai]
 				let l = layouts[a.accessor]
-				let values = try DecodeAccessorFloat(l, buffers, ctx + ".attributes." + a.semantic)
+				let values = try DecodeAccessorFloat(l, buffers, ctx + ".attributes." + a.semantic, var budget)
 				if a.semantic == "POSITION" {
 					positions = values
 				} else if a.semantic == "NORMAL" {
@@ -440,11 +444,16 @@ fun BuildMeshes(rawMeshes: List[RawMesh], rawAccessors: List[RawAccessor], rawVi
 						return .Err(GltfError.New(.InvalidFormat, ctx + ": indices accessor count must be > 0"))
 					}
 					try budget.ChargeIndices(il.count)
-					indices = try DecodeAccessorIndices(il, buffers, vertexCount)
+					indices = try DecodeAccessorIndices(il, buffers, vertexCount, var budget)
 					indexed = true
 				}
 				.None => {
 					try budget.ChargeIndices(vertexCount)
+					let generatedBytes = match SafeMulNonNeg(vertexCount, 4) {
+						.Some(n) => n
+						.None => return .Err(GltfError.New(.LimitExceeded, ctx + ": generated index bytes overflow"))
+					}
+					try budget.ChargeDecodedBytes(generatedBytes, ctx + ": generated indices")
 					let generated = List[U32].WithCapacity(vertexCount)
 					var z: I64 = 0
 					for z < vertexCount {

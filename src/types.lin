@@ -251,10 +251,11 @@ struct BufferData {
 	length: I64
 }
 
-/// Accumulates resource, vertex, and index budgets across a load.
+/// Accumulates resource, decoded output, vertex, and index budgets across a load.
 struct Budget {
 	limits: Limits
 	totalResourceBytes: I64
+	totalDecodedBytes: I64
 	totalVertices: I64
 	totalIndices: I64
 }
@@ -264,9 +265,16 @@ def Budget {
 		Budget{
 			limits: limits
 			totalResourceBytes: 0
+			totalDecodedBytes: 0
 			totalVertices: 0
 			totalIndices: 0
 		}
+	}
+
+	fun RemainingResourceBytes(self) -> I64 {
+		let remaining = self.limits.maxBytes - self.totalResourceBytes
+		if remaining < 0 { return 0 }
+		remaining
 	}
 
 	fun ChargeResourceBytes(var self, n: I64, what: String) -> Unit ! GltfError {
@@ -277,6 +285,17 @@ def Budget {
 			return .Err(GltfError.New(.LimitExceeded, what + ": resource bytes exceed maxBytes limit"))
 		}
 		self.totalResourceBytes += n
+		.Ok(.())
+	}
+
+	fun ChargeDecodedBytes(var self, n: I64, what: String) -> Unit ! GltfError {
+		if n < 0 {
+			return .Err(GltfError.New(.InvalidFormat, what + ": negative decoded size"))
+		}
+		if n > self.limits.maxBytes - self.totalDecodedBytes {
+			return .Err(GltfError.New(.LimitExceeded, what + ": decoded output bytes exceed maxBytes limit"))
+		}
+		self.totalDecodedBytes += n
 		.Ok(.())
 	}
 

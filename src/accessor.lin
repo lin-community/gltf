@@ -129,11 +129,17 @@ fun ComputeAccessorLayout(acc: RawAccessor, views: List[RawBufferView], buffers:
 	if acc.normalized && acc.componentType == COMPONENT_FLOAT {
 		return .Err(AccessorErr(.InvalidFormat, ctx + ": normalized must be false for FLOAT accessors"))
 	}
+	if acc.normalized && acc.componentType == COMPONENT_UNSIGNED_INT {
+		return .Err(AccessorErr(.InvalidFormat, ctx + ": normalized is not allowed for UNSIGNED_INT accessors"))
+	}
 	if acc.count < 0 {
 		return .Err(AccessorErr(.InvalidFormat, ctx + ": count must be non-negative"))
 	}
 	if acc.byteOffset < 0 {
 		return .Err(AccessorErr(.InvalidFormat, ctx + ": byteOffset must be non-negative"))
+	}
+	if acc.byteOffset % componentSize != 0 {
+		return .Err(AccessorErr(.InvalidFormat, ctx + ": byteOffset must be a multiple of component size"))
 	}
 	let elementSize = match SafeMulNonNeg(componentSize, components) {
 		.Some(s) => s
@@ -223,42 +229,22 @@ fun ValidateAllAccessors(accessors: List[RawAccessor], views: List[RawBufferView
 	.Ok(out)
 }
 
-fun ReadFloatComponent(data: List[U8], at: I64, layout: AccessorLayout, ctx: String) -> F32 ! GltfError {
-	if at < 0 || at + layout.componentSize > data.Len() {
-		return .Err(AccessorErr(.OutOfBounds, ctx + ": component read out of bounds"))
-	}
-	if layout.componentType == COMPONENT_UNSIGNED_BYTE {
-		let b = data[at] as I64
-		if layout.normalized { return .Ok(b as F32 / 255.0 as F32) }
-		return .Ok(b as F32)
-	}
-	if layout.componentType == COMPONENT_UNSIGNED_SHORT {
-		let v = AccessorReadU16LE(data, at) as I64
-		if layout.normalized { return .Ok(v as F32 / 65535.0 as F32) }
-		return .Ok(v as F32)
-	}
-	if layout.componentType == COMPONENT_UNSIGNED_INT {
-		let v = AccessorReadU32LE(data, at)
-		if layout.normalized { return .Ok(v as F32 / 4294967295.0 as F32) }
-		return .Ok(v as F32)
-	}
-	if layout.componentType == COMPONENT_FLOAT {
-		let f = AccessorReadF32LE(data, at)
-		if !IsFiniteF32(f) {
-			return .Err(AccessorErr(.InvalidFormat, ctx + ": accessor contains non-finite F32 value"))
-		}
-		return .Ok(f)
-	}
-	.Err(AccessorErr(.Unsupported, ctx + ": unsupported componentType"))
-}
-
 /// Decodes an accessor into `count * components` tightly packed F32 values.
-/// Zero-initializes when the source accessor has no bufferView.
-fun DecodeAccessorFloat(layout: AccessorLayout, buffers: List[BufferData], ctx: String) -> List[F32] ! GltfError {
+/// Charges decoded output bytes before allocation and zero-initializes when the
+/// source accessor has no bufferView.
+fun DecodeAccessorFloat(layout: AccessorLayout, buffers: List[BufferData], ctx: String, var budget: Budget) -> List[F32] ! GltfError {
 	let total = match SafeMulNonNeg(layout.count, layout.components) {
 		.Some(n) => n
 		.None => return .Err(AccessorErr(.LimitExceeded, ctx + ": decoded element count overflows"))
 	}
+	if layout.componentType != COMPONENT_UNSIGNED_BYTE && layout.componentType != COMPONENT_UNSIGNED_SHORT && layout.componentType != COMPONENT_UNSIGNED_INT && layout.componentType != COMPONENT_FLOAT {
+		return .Err(AccessorErr(.Unsupported, ctx + ": unsupported componentType"))
+	}
+	let decodedBytes = match SafeMulNonNeg(total, 4) {
+		.Some(n) => n
+		.None => return .Err(AccessorErr(.LimitExceeded, ctx + ": decoded output bytes overflow"))
+	}
+	try budget.ChargeDecodedBytes(decodedBytes, ctx)
 	let out = List[F32].WithCapacity(total)
 	if layout.bufferIndex < 0 {
 		var i: I64 = 0
@@ -272,13 +258,78 @@ fun DecodeAccessorFloat(layout: AccessorLayout, buffers: List[BufferData], ctx: 
 		return .Err(AccessorErr(.OutOfBounds, ctx + ": buffer index out of range"))
 	}
 	let data = buffers[layout.bufferIndex].bytes
+	let components = layout.components
+	let normalized = layout.normalized
 	var off = layout.offset
+	if layout.componentType == COMPONENT_FLOAT {
+		var e: I64 = 0
+		for e < layout.count {
+			var c: I64 = 0
+			for c < components {
+				let at = off + c * 4
+				if at < 0 || at + 4 > data.Len() {
+					return .Err(AccessorErr(.OutOfBounds, ctx + ": component read out of bounds"))
+				}
+				let f = AccessorReadF32LE(data, at)
+				if !IsFiniteF32(f) {
+					return .Err(AccessorErr(.InvalidFormat, ctx + ": accessor contains non-finite F32 value"))
+				}
+				out.Push(f)
+				c += 1
+			}
+			off += layout.stride
+			e += 1
+		}
+		return .Ok(out)
+	}
+	if layout.componentType == COMPONENT_UNSIGNED_BYTE {
+		var e: I64 = 0
+		for e < layout.count {
+			var c: I64 = 0
+			for c < components {
+				let at = off + c
+				if at < 0 || at >= data.Len() {
+					return .Err(AccessorErr(.OutOfBounds, ctx + ": component read out of bounds"))
+				}
+				let b = data[at] as I64
+				let f = if normalized { b as F32 / 255.0 as F32 } else { b as F32 }
+				out.Push(f)
+				c += 1
+			}
+			off += layout.stride
+			e += 1
+		}
+		return .Ok(out)
+	}
+	if layout.componentType == COMPONENT_UNSIGNED_SHORT {
+		var e: I64 = 0
+		for e < layout.count {
+			var c: I64 = 0
+			for c < components {
+				let at = off + c * 2
+				if at < 0 || at + 2 > data.Len() {
+					return .Err(AccessorErr(.OutOfBounds, ctx + ": component read out of bounds"))
+				}
+				let v = AccessorReadU16LE(data, at) as I64
+				let f = if normalized { v as F32 / 65535.0 as F32 } else { v as F32 }
+				out.Push(f)
+				c += 1
+			}
+			off += layout.stride
+			e += 1
+		}
+		return .Ok(out)
+	}
 	var e: I64 = 0
 	for e < layout.count {
 		var c: I64 = 0
-		for c < layout.components {
-			let at = off + c * layout.componentSize
-			let f = try ReadFloatComponent(data, at, layout, ctx)
+		for c < components {
+			let at = off + c * 4
+			if at < 0 || at + 4 > data.Len() {
+				return .Err(AccessorErr(.OutOfBounds, ctx + ": component read out of bounds"))
+			}
+			let v = AccessorReadU32LE(data, at)
+			let f = if normalized { (v as F64 / 4294967295.0) as F32 } else { v as F32 }
 			out.Push(f)
 			c += 1
 		}
@@ -289,7 +340,7 @@ fun DecodeAccessorFloat(layout: AccessorLayout, buffers: List[BufferData], ctx: 
 }
 
 /// Decodes an index accessor (SCALAR U8/U16/U32) and validates every index < `vertexCount`.
-fun DecodeAccessorIndices(layout: AccessorLayout, buffers: List[BufferData], vertexCount: I64) -> List[U32] ! GltfError {
+fun DecodeAccessorIndices(layout: AccessorLayout, buffers: List[BufferData], vertexCount: I64, var budget: Budget) -> List[U32] ! GltfError {
 	if layout.componentType != COMPONENT_UNSIGNED_BYTE && layout.componentType != COMPONENT_UNSIGNED_SHORT && layout.componentType != COMPONENT_UNSIGNED_INT {
 		return .Err(AccessorErr(.Unsupported, "indices: componentType must be UNSIGNED_BYTE, UNSIGNED_SHORT, or UNSIGNED_INT"))
 	}
@@ -299,6 +350,11 @@ fun DecodeAccessorIndices(layout: AccessorLayout, buffers: List[BufferData], ver
 	if layout.normalized {
 		return .Err(AccessorErr(.InvalidFormat, "indices: normalized must be false"))
 	}
+	let decodedBytes = match SafeMulNonNeg(layout.count, 4) {
+		.Some(n) => n
+		.None => return .Err(AccessorErr(.LimitExceeded, "indices: decoded output bytes overflow"))
+	}
+	try budget.ChargeDecodedBytes(decodedBytes, "indices")
 	let out = List[U32].WithCapacity(layout.count)
 	if layout.bufferIndex < 0 {
 		if layout.count > 0 && vertexCount <= 0 {

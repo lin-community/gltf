@@ -16,9 +16,15 @@ fun Base64Val(b: U8) -> I64 {
 }
 
 /// Strictly validates and decodes a standard Base64 payload (padding optional but canonical).
-fun DecodeBase64Strict(s: String) -> List[U8] ! GltfError {
+/// Rejects payloads whose exact decoded size exceeds `maxDecodedBytes` before allocating.
+fun DecodeBase64Strict(s: String, maxDecodedBytes: I64) -> List[U8] ! GltfError {
 	let n = s.Len()
-	if n == 0 { return .Ok(List[U8].New()) }
+	if n == 0 {
+		if maxDecodedBytes < 0 {
+			return .Err(ResourceErr(.LimitExceeded, "base64: decoded size exceeds remaining budget"))
+		}
+		return .Ok(List[U8].New())
+	}
 	if n % 4 == 1 {
 		return .Err(ResourceErr(.Parse, "base64: invalid payload length"))
 	}
@@ -33,6 +39,10 @@ fun DecodeBase64Strict(s: String) -> List[U8] ! GltfError {
 		return .Err(ResourceErr(.Parse, "base64: malformed padding"))
 	}
 	let dataLen = n - pad
+	let decodedLen = dataLen / 4 * 3 + dataLen % 4 * 3 / 4
+	if maxDecodedBytes < 0 || decodedLen > maxDecodedBytes {
+		return .Err(ResourceErr(.LimitExceeded, "base64: decoded size exceeds remaining byte budget"))
+	}
 	var i: I64 = 0
 	for i < dataLen {
 		if Base64Val(s.ByteAt(i)) < 0 {
@@ -40,7 +50,7 @@ fun DecodeBase64Strict(s: String) -> List[U8] ! GltfError {
 		}
 		i += 1
 	}
-	let out = List[U8].WithCapacity(n / 4 * 3 + 2)
+	let out = List[U8].WithCapacity(decodedLen)
 	var buf: I64 = 0
 	var bits: I64 = 0
 	i = 0
@@ -96,7 +106,8 @@ fun DataUriMimeType(uri: String) -> String {
 }
 
 /// Decodes a `data:<mime>;base64,<payload>` URI. Non-base64 data URIs are unsupported.
-fun DecodeDataUri(uri: String) -> List[U8] ! GltfError {
+/// `maxDecodedBytes` is enforced before any Base64 decode allocation.
+fun DecodeDataUri(uri: String, maxDecodedBytes: I64) -> List[U8] ! GltfError {
 	if !uri.StartsWith("data:") {
 		return .Err(ResourceErr(.InvalidFormat, "uri: not a data URI"))
 	}
@@ -118,16 +129,17 @@ fun DecodeDataUri(uri: String) -> List[U8] ! GltfError {
 		return .Err(ResourceErr(.Unsupported, "only base64 data URIs are supported"))
 	}
 	let payload = uri.Slice(comma + 1, n)
-	DecodeBase64Strict(payload)
+	DecodeBase64Strict(payload, maxDecodedBytes)
 }
 
-/// Resolves a resource URI: data URIs decode inline; all other URIs go through `loader`.
-fun ResolveUriResource(uri: String, loader: (String) -> ?List[U8], hasLoader: Bool, what: String) -> List[U8] ! GltfError {
+/// Resolves a resource URI: data URIs decode inline (bounded by `maxDecodedBytes`);
+/// all other URIs go through `loader`.
+fun ResolveUriResource(uri: String, loader: (String) -> ?List[U8], hasLoader: Bool, what: String, maxDecodedBytes: I64) -> List[U8] ! GltfError {
 	if uri.Len() == 0 {
 		return .Err(ResourceErr(.InvalidFormat, what + ": uri must not be empty"))
 	}
 	if uri.StartsWith("data:") {
-		match DecodeDataUri(uri) {
+		match DecodeDataUri(uri, maxDecodedBytes) {
 			.Ok(b) => return .Ok(b)
 			.Err(e) => return .Err(GltfError.New(e.kind, what + ": " + e.message))
 		}

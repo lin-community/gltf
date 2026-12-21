@@ -231,6 +231,7 @@ def JsonValidator {
 	}
 
 	fun ValidateValue(var self, depth: I64) -> Unit ! GltfError {
+		self.SkipWS()
 		if depth > MAX_JSON_DEPTH {
 			return .Err(GltfError.New(.LimitExceeded, "json: nesting exceeds depth limit of " + I64ToString(MAX_JSON_DEPTH)))
 		}

@@ -29,11 +29,10 @@ fun GlbReadU32LE(data: List[U8], off: I64) -> U32 {
 
 fun GlbCopyRange(data: List[U8], start: I64, length: I64) -> List[U8] {
 	let out = List[U8].WithCapacity(length)
-	var i: I64 = 0
-	for i < length {
-		out.Push(data[start + i])
-		i += 1
+	if start < 0 || length < 0 || start > data.Len() || length > data.Len() - start {
+		return out
 	}
+	out.AppendSlice(data[start..start + length])
 	out
 }
 
