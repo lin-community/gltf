@@ -139,7 +139,7 @@ let limits = gltf.Limits{ maxBytes: 16 * 1024 * 1024; maxNodes: 512; maxDepth: 3
 
 - **列主序矩阵**：16 个 `F32`，`m[col * 4 + row]`；平移位于 `m[12..14]`；`worldMatrix = parent.worldMatrix * localMatrix`。
 - **四元数**：glTF 顺序 `(x, y, z, w)`，构建旋转矩阵前归一化；零长度四元数报错。
-- **顶点属性**：统一解码为紧凑 `F32`；整数属性在 `normalized: true` 时按组件类型缩放（255 / 65535 / 4294967295）。
+- **顶点属性**：统一解码为紧凑 `F32`；无符号 8/16 位整数属性在 `normalized: true` 时按组件类型缩放（255 / 65535；按 glTF 2.0 §3.6.2.2 拒收 `UNSIGNED_INT` 的 `normalized: true`）。
 - **索引**：紧凑 `U32`，逐个校验 `< vertexCount`；无 `indices` 的 primitive 生成 `[0, 1, ..., vertexCount - 1]` 且 `indexed == false`。
 - **图像**：返回 base64 解码或 bufferView 中的原始字节；`gltf` 不做 PNG/JPEG/WebP 像素解码（可组合纯 Lin 的 `png`/`image`）。
 - **材质**：缺省字段采用 glTF 默认值（`baseColorFactor [1,1,1,1]`、`metallicFactor 1`、`roughnessFactor 1`、`doubleSided false`）。

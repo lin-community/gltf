@@ -141,7 +141,7 @@ let limits = gltf.Limits{ maxBytes: 16 * 1024 * 1024; maxNodes: 512; maxDepth: 3
 
 - **Column-major matrices**: 16 `F32` values, `m[col * 4 + row]`; translation in `m[12..14]`; `worldMatrix = parent.worldMatrix * localMatrix`.
 - **Quaternions**: glTF order `(x, y, z, w)`, normalized before building the rotation matrix; zero-length quaternions are rejected.
-- **Vertex attributes**: all decoded to tightly packed `F32`; integer attributes with `normalized: true` are scaled by `255`, `65535`, or `4294967295` according to component type.
+- **Vertex attributes**: all decoded to tightly packed `F32`; unsigned 8-bit/16-bit integer attributes with `normalized: true` are scaled by `255` or `65535` (`UNSIGNED_INT` with `normalized: true` is rejected per glTF 2.0 §3.6.2.2).
 - **Indices**: tightly packed `U32`; every index is validated against the primitive's vertex count. A primitive without `indices` gets `[0, 1, ..., vertexCount - 1]` and `indexed == false`.
 - **Images**: bytes are returned as stored/decoded from base64 or bufferView; `gltf` does not decode PNG/JPEG/WebP pixels (combine with the pure-Lin `png`/`image` packages).
 - **Materials**: omitted fields use glTF defaults (`baseColorFactor [1,1,1,1]`, `metallicFactor 1`, `roughnessFactor 1`, `doubleSided false`).
