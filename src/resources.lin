@@ -1,0 +1,143 @@
+//! Data URI / base64 decoding and external resource callback helpers.
+
+import std.strings
+
+fun ResourceErr(kind: GltfErrorKind, msg: String) -> GltfError {
+	GltfError.New(kind, msg)
+}
+
+fun Base64Val(b: U8) -> I64 {
+	if b >= b'A' && b <= b'Z' { return (b - b'A') as I64 }
+	if b >= b'a' && b <= b'z' { return 26 + (b - b'a') as I64 }
+	if b >= b'0' && b <= b'9' { return 52 + (b - b'0') as I64 }
+	if b == b'+' { return 62 }
+	if b == b'/' { return 63 }
+	-1
+}
+
+/// Strictly validates and decodes a standard Base64 payload (padding optional but canonical).
+fun DecodeBase64Strict(s: String) -> List[U8] ! GltfError {
+	let n = s.Len()
+	if n == 0 { return .Ok(List[U8].New()) }
+	if n % 4 == 1 {
+		return .Err(ResourceErr(.Parse, "base64: invalid payload length"))
+	}
+	var pad: I64 = 0
+	if s.ByteAt(n - 1) == b'=' {
+		pad = 1
+		if n >= 2 && s.ByteAt(n - 2) == b'=' {
+			pad = 2
+		}
+	}
+	if pad > 0 && n % 4 != 0 {
+		return .Err(ResourceErr(.Parse, "base64: malformed padding"))
+	}
+	let dataLen = n - pad
+	var i: I64 = 0
+	for i < dataLen {
+		if Base64Val(s.ByteAt(i)) < 0 {
+			return .Err(ResourceErr(.Parse, "base64: invalid character"))
+		}
+		i += 1
+	}
+	let out = List[U8].WithCapacity(n / 4 * 3 + 2)
+	var buf: I64 = 0
+	var bits: I64 = 0
+	i = 0
+	for i < dataLen {
+		let v = Base64Val(s.ByteAt(i))
+		buf = buf << 6 | v
+		bits += 6
+		if bits >= 8 {
+			bits -= 8
+			out.Push((buf >> bits & 255) as U8)
+			if bits == 0 {
+				buf = 0
+			} else {
+				buf = buf & (1 << bits) - 1
+			}
+		}
+		i += 1
+	}
+	if bits > 0 && buf != 0 {
+		return .Err(ResourceErr(.Parse, "base64: non-zero padding bits"))
+	}
+	.Ok(out)
+}
+
+fun DataUriMimeType(uri: String) -> String {
+	if !uri.StartsWith("data:") { return "" }
+	let n = uri.Len()
+	var comma: I64 = -1
+	var i: I64 = 5
+	for i < n {
+		if uri.ByteAt(i) == b',' {
+			comma = i
+			break
+		}
+		i += 1
+	}
+	if comma < 0 { return "" }
+	let header = uri.Slice(5, comma)
+	var semi: I64 = -1
+	var k: I64 = 0
+	for k < header.Len() {
+		if header.ByteAt(k) == b';' {
+			semi = k
+			break
+		}
+		k += 1
+	}
+	if semi < 0 {
+		header
+	} else {
+		header.Slice(0, semi)
+	}
+}
+
+/// Decodes a `data:<mime>;base64,<payload>` URI. Non-base64 data URIs are unsupported.
+fun DecodeDataUri(uri: String) -> List[U8] ! GltfError {
+	if !uri.StartsWith("data:") {
+		return .Err(ResourceErr(.InvalidFormat, "uri: not a data URI"))
+	}
+	let n = uri.Len()
+	var comma: I64 = -1
+	var i: I64 = 5
+	for i < n {
+		if uri.ByteAt(i) == b',' {
+			comma = i
+			break
+		}
+		i += 1
+	}
+	if comma < 0 {
+		return .Err(ResourceErr(.InvalidFormat, "data URI is missing comma separator"))
+	}
+	let header = uri.Slice(5, comma)
+	if header.Len() < 7 || !header.ToLower().EndsWith(";base64") {
+		return .Err(ResourceErr(.Unsupported, "only base64 data URIs are supported"))
+	}
+	let payload = uri.Slice(comma + 1, n)
+	DecodeBase64Strict(payload)
+}
+
+/// Resolves a resource URI: data URIs decode inline; all other URIs go through `loader`.
+fun ResolveUriResource(uri: String, loader: (String) -> ?List[U8], hasLoader: Bool, what: String) -> List[U8] ! GltfError {
+	if uri.Len() == 0 {
+		return .Err(ResourceErr(.InvalidFormat, what + ": uri must not be empty"))
+	}
+	if uri.StartsWith("data:") {
+		match DecodeDataUri(uri) {
+			.Ok(b) => return .Ok(b)
+			.Err(e) => return .Err(GltfError.New(e.kind, what + ": " + e.message))
+		}
+	}
+	if !hasLoader {
+		return .Err(ResourceErr(.Io, what + ": external uri requires a loader callback: " + uri))
+	}
+	let loaded = loader(uri)
+	match loaded {
+		.Some(b) => .Ok(b)
+		.None => .Err(ResourceErr(.Io, what + ": resource not found by loader: " + uri))
+	}
+}

@@ -1,0 +1,931 @@
+@file:When(BuildTarget.IS_TEST)
+
+import core.mem
+import std.encoding
+import std.testing
+
+// --- Test helpers: binary builders and assertions (no binary fixtures) ---
+
+fun T_AppendU16LE(out: List[U8], v: U16) {
+	out.Push((v & 255u16) as U8)
+	out.Push((v >> 8 & 255u16) as U8)
+}
+
+fun T_AppendU32LE(out: List[U8], v: U32) {
+	out.Push((v & 255u32) as U8)
+	out.Push((v >> 8 & 255u32) as U8)
+	out.Push((v >> 16 & 255u32) as U8)
+	out.Push((v >> 24 & 255u32) as U8)
+}
+
+fun T_AppendF32LE(out: List[U8], v: F32) {
+	let bits: U32 = unsafe { mem.BitCast[U32, F32](v) }
+	T_AppendU32LE(out, bits)
+}
+
+fun T_SetU32LE(data: List[U8], off: I64, v: U32) {
+	data.Set(off, (v & 255u32) as U8)
+	data.Set(off + 1, (v >> 8 & 255u32) as U8)
+	data.Set(off + 2, (v >> 16 & 255u32) as U8)
+	data.Set(off + 3, (v >> 24 & 255u32) as U8)
+}
+
+fun T_StringToBytes(s: String) -> List[U8] {
+	let out = List[U8].WithCapacity(s.Len())
+	out.AppendSlice(s.Bytes())
+	out
+}
+
+fun T_BytesEqual(a: List[U8], b: List[U8]) -> Bool {
+	if a.Len() != b.Len() { return false }
+	var i: I64 = 0
+	for i < a.Len() {
+		if a[i] != b[i] { return false }
+		i += 1
+	}
+	true
+}
+
+fun T_SliceBytes(data: List[U8], start: I64, length: I64) -> List[U8] {
+	let out = List[U8].WithCapacity(length)
+	var i: I64 = 0
+	for i < length {
+		out.Push(data[start + i])
+		i += 1
+	}
+	out
+}
+
+fun T_CloneBytes(data: List[U8]) -> List[U8] {
+	T_SliceBytes(data, 0, data.Len())
+}
+
+fun T_MakeZeroBytes(n: I64) -> List[U8] {
+	let out = List[U8].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		out.Push(0 as U8)
+		i += 1
+	}
+	out
+}
+
+fun T_GlbHeaderOnly(total: I64) -> List[U8] {
+	let out: List[U8] = []
+	T_AppendU32LE(out, 0x46546C67u32)
+	T_AppendU32LE(out, 2u32)
+	T_AppendU32LE(out, total as U32)
+	out
+}
+
+fun T_PadBytes(data: List[U8], padByte: U8) -> List[U8] {
+	let out = List[U8].WithCapacity(data.Len() + 3)
+	var i: I64 = 0
+	for i < data.Len() {
+		out.Push(data[i])
+		i += 1
+	}
+	for out.Len() % 4 != 0 {
+		out.Push(padByte)
+	}
+	out
+}
+
+fun T_MakeChunk(chunkType: U32, payload: List[U8], padByte: U8) -> List[U8] {
+	let padded = T_PadBytes(payload, padByte)
+	let out: List[U8] = []
+	T_AppendU32LE(out, padded.Len() as U32)
+	T_AppendU32LE(out, chunkType)
+	out.AppendAll(padded)
+	out
+}
+
+fun T_BuildGlbChunks(chunks: List[List[U8]]) -> List[U8] {
+	var total: I64 = 12
+	for c in chunks {
+		total += c.Len()
+	}
+	let out: List[U8] = []
+	T_AppendU32LE(out, 0x46546C67u32)
+	T_AppendU32LE(out, 2u32)
+	T_AppendU32LE(out, total as U32)
+	for c in chunks {
+		out.AppendAll(c)
+	}
+	out
+}
+
+fun T_BuildGlb(json: String, bin: List[U8], hasBin: Bool) -> List[U8] {
+	let chunks: List[List[U8]] = []
+	chunks.Push(T_MakeChunk(0x4E4F534Au32, T_StringToBytes(json), b' '))
+	if hasBin {
+		chunks.Push(T_MakeChunk(0x004E4942u32, bin, 0 as U8))
+	}
+	T_BuildGlbChunks(chunks)
+}
+
+fun T_DataUri(bytes: List[U8]) -> String {
+	"data:application/octet-stream;base64," + encoding.Base64Encode(String.FromBytes(bytes))
+}
+
+fun T_ImageDataUri(mime: String, bytes: List[U8]) -> String {
+	"data:" + mime + ";base64," + encoding.Base64Encode(String.FromBytes(bytes))
+}
+
+fun T_GltfDataUriDoc(buffer: List[U8], tailJson: String) -> String {
+	"{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":" + I64ToString(buffer.Len()) + ",\"uri\":\"" + T_DataUri(buffer) + "\"}]," + tailJson + "}"
+}
+
+fun T_TrianglePositions() -> List[F32] {
+	[0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32]
+}
+
+fun T_AppendF32s(out: List[U8], vals: List[F32]) {
+	var i: I64 = 0
+	for i < vals.Len() {
+		T_AppendF32LE(out, vals[i])
+		i += 1
+	}
+}
+
+fun T_TriangleBuffer() -> List[U8] {
+	let out: List[U8] = []
+	T_AppendF32s(out, T_TrianglePositions())
+	T_AppendU16LE(out, 0u16)
+	T_AppendU16LE(out, 1u16)
+	T_AppendU16LE(out, 2u16)
+	out
+}
+
+fun T_MinimalGlbJson() -> String {
+	"{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"name\":\"main\",\"nodes\":[0]}],\"nodes\":[{\"name\":\"root\",\"mesh\":0}],\"meshes\":[{\"name\":\"tri\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1,\"material\":0}]}],\"materials\":[{\"name\":\"mat\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.25,0.5,0.75,1.0]}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],\"buffers\":[{\"byteLength\":42}]}"
+}
+
+fun T_MinimalGlb() -> List[U8] {
+	T_BuildGlb(T_MinimalGlbJson(), T_TriangleBuffer(), true)
+}
+
+fun T_MustLoad(t: ^testing.Test, label: String, data: List[U8], lim: Limits) -> GltfAsset {
+	match Load(data, lim) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail(label + ": unexpected error " + e.ToString())
+			GltfAsset{
+				scenes: []
+				defaultScene: -1
+				nodes: []
+				meshes: []
+				materials: []
+				textures: []
+				images: []
+			}
+		}
+	}
+}
+
+fun T_MustLoadWithLoader(t: ^testing.Test, label: String, data: List[U8], loader: (String) -> ?List[U8], lim: Limits) -> GltfAsset {
+	match LoadWithLoader(data, loader, lim) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail(label + ": unexpected error " + e.ToString())
+			GltfAsset{
+				scenes: []
+				defaultScene: -1
+				nodes: []
+				meshes: []
+				materials: []
+				textures: []
+				images: []
+			}
+		}
+	}
+}
+
+fun T_ExpectLoadErr(t: ^testing.Test, label: String, result: GltfAsset ! GltfError, expected: GltfErrorKind) {
+	match result {
+		.Ok(_) => t.Fail(label + ": expected " + GltfErrorKindName(expected) + ", got Ok")
+		.Err(e) => {
+			t.Equal(GltfErrorKindName(e.kind), GltfErrorKindName(expected), label + ": wrong error kind (" + e.message + ")")
+			t.Assert(e.message.Len() > 0, label + ": empty error message")
+			t.Assert(e.ToString().Len() > 0, label + ": empty error ToString")
+		}
+	}
+}
+
+fun T_ExpectUnitErr(t: ^testing.Test, label: String, result: Unit ! GltfError, expected: GltfErrorKind) {
+	match result {
+		.Ok(_) => t.Fail(label + ": expected " + GltfErrorKindName(expected) + ", got Ok")
+		.Err(e) => {
+			t.Equal(GltfErrorKindName(e.kind), GltfErrorKindName(expected), label + ": wrong error kind (" + e.message + ")")
+			t.Assert(e.ToString().Len() > 0, label + ": empty error ToString")
+		}
+	}
+}
+
+fun T_Near(actual: F32, expected: F64) -> Bool {
+	let d = actual as F64 - expected
+	d <= 1e-4 && d >= -1e-4
+}
+
+fun T_AssertF32List(t: ^testing.Test, actual: List[F32], expected: List[F64], label: String) {
+	t.Equal(actual.Len(), expected.Len(), label + ": element count")
+	var n = actual.Len()
+	if expected.Len() < n {
+		n = expected.Len()
+	}
+	var i: I64 = 0
+	for i < n {
+		t.Assert(T_Near(actual[i], expected[i]), label + "[" + I64ToString(i) + "] mismatch")
+		i += 1
+	}
+}
+
+fun T_AssertIdentity(t: ^testing.Test, m: List[F32], label: String) {
+	let expected: List[F64] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+	T_AssertF32List(t, m, expected, label)
+}
+
+// --- Valid asset tests ---
+
+@Test
+fun TestMinimalGlbTriangle(t: ^testing.Test) {
+	let lim = Limits.Default()
+	let data = T_MinimalGlb()
+	let asset = T_MustLoad(t, "minimal glb", data, lim)
+	t.Equal(asset.scenes.Len(), 1)
+	t.Equal(asset.scenes[0].name, "main")
+	t.Equal(asset.scenes[0].roots.Len(), 1)
+	t.Equal(asset.scenes[0].roots[0], 0)
+	t.Equal(asset.defaultScene, 0)
+	match asset.DefaultScene() {
+		.Some(s) => t.Equal(s.name, "main")
+		.None => t.Fail("DefaultScene should return scene 0")
+	}
+	t.Equal(asset.nodes.Len(), 1)
+	t.Equal(asset.nodes[0].name, "root")
+	t.Equal(asset.nodes[0].mesh, .Some(0))
+	t.Equal(asset.nodes[0].children.Len(), 0)
+	T_AssertIdentity(t, asset.nodes[0].localMatrix, "root local")
+	T_AssertIdentity(t, asset.nodes[0].worldMatrix, "root world")
+	t.Equal(asset.meshes.Len(), 1)
+	t.Equal(asset.meshes[0].name, "tri")
+	t.Equal(asset.meshes[0].primitives.Len(), 1)
+	let prim = asset.meshes[0].primitives[0]
+	t.Equal(prim.attributes.Len(), 1)
+	t.Equal(prim.attributes[0].semantic, "POSITION")
+	t.Equal(prim.attributes[0].componentCount, 3)
+	t.Equal(prim.positions.Len(), 9)
+	t.Equal(prim.normals.Len(), 0)
+	t.Equal(prim.texCoords.Len(), 0)
+	t.Equal(prim.vertexCount, 3)
+	t.Assert(prim.indexed, "minimal primitive should be indexed")
+	t.Equal(prim.mode, MODE_TRIANGLES)
+	t.Equal(prim.material, .Some(0))
+	t.Equal(prim.indices.Len(), 3)
+	t.Equal(prim.indices[0] as I64, 0)
+	t.Equal(prim.indices[1] as I64, 1)
+	t.Equal(prim.indices[2] as I64, 2)
+	T_AssertF32List(t, prim.positions, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], "minimal positions")
+	match prim.Attribute("POSITION") {
+		.Some(a) => t.Equal(a.values.Len(), 9)
+		.None => t.Fail("Attribute(POSITION) should be present")
+	}
+	match prim.Attribute("NORMAL") {
+		.None => {}
+		.Some(_) => t.Fail("NORMAL should be absent")
+	}
+	t.Equal(asset.materials.Len(), 1)
+	t.Equal(asset.materials[0].name, "mat")
+	T_AssertF32List(t, asset.materials[0].baseColorFactor, [0.25, 0.5, 0.75, 1.0], "baseColorFactor")
+	t.Assert(T_Near(asset.materials[0].metallicFactor, 1.0), "default metallicFactor == 1")
+	t.Assert(T_Near(asset.materials[0].roughnessFactor, 1.0), "default roughnessFactor == 1")
+	t.Equal(asset.materials[0].baseColorTexture, .None)
+	t.Equal(asset.materials[0].normalTexture, .None)
+	t.Assert(!asset.materials[0].doubleSided, "default doubleSided == false")
+	t.Equal(asset.textures.Len(), 0)
+	t.Equal(asset.images.Len(), 0)
+
+	// Explicit LoadGlb and LoadGltf paths.
+	match LoadGlb(data, lim) {
+		.Ok(a) => t.Equal(a.meshes[0].primitives[0].vertexCount, 3)
+		.Err(e) => t.Fail("LoadGlb failed: " + e.ToString())
+	}
+	match LoadGltf(T_StringToBytes(T_MinimalGlbJson()), lim) {
+		.Err(_) => {}
+		.Ok(_) => t.Fail("GLB buffer without uri must not load as a JSON glTF")
+	}
+}
+
+@Test
+fun TestMultiPrimitiveInterleavedAttributes(t: ^testing.Test) {
+	let buf: List[U8] = []
+	// Interleaved POSITION(3 f32) + NORMAL(3 f32) + TEXCOORD_0(2 f32) = stride 32.
+	T_AppendF32s(buf, [0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32])
+	T_AppendF32s(buf, [1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 1.0 as F32, 0.0 as F32])
+	T_AppendF32s(buf, [0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 1.0 as F32])
+	t.Equal(buf.Len(), 96)
+	T_AppendU16LE(buf, 0u16)
+	T_AppendU16LE(buf, 1u16)
+	T_AppendU16LE(buf, 2u16)
+	t.Equal(buf.Len(), 102)
+	buf.Push(0 as U8)
+	buf.Push(0 as U8)
+	T_AppendF32s(buf, [2.0 as F32, 0.0 as F32, 0.0 as F32, 3.0 as F32, 0.0 as F32, 0.0 as F32, 2.0 as F32, 1.0 as F32, 0.0 as F32])
+	buf.Push(2 as U8)
+	buf.Push(1 as U8)
+	buf.Push(0 as U8)
+	t.Equal(buf.Len(), 143)
+
+	let json = "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"name\":\"s\",\"nodes\":[0]}],\"nodes\":[{\"name\":\"n\",\"mesh\":0}],\"meshes\":[{\"name\":\"multi\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":0},{\"attributes\":{\"POSITION\":4},\"indices\":5,\"material\":1}]}],\"materials\":[{\"name\":\"m0\"},{\"name\":\"m1\",\"pbrMetallicRoughness\":{\"metallicFactor\":0.0,\"roughnessFactor\":1.0}}],\"accessors\":[{\"bufferView\":0,\"byteOffset\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":0,\"byteOffset\":12,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":0,\"byteOffset\":24,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"},{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":3,\"componentType\":5121,\"count\":3,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":96,\"byteStride\":32},{\"buffer\":0,\"byteOffset\":96,\"byteLength\":6},{\"buffer\":0,\"byteOffset\":104,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":140,\"byteLength\":3}],\"buffers\":[{\"byteLength\":143}]}"
+	let glb = T_BuildGlb(json, buf, true)
+	let asset = T_MustLoad(t, "multi primitive", glb, Limits.Default())
+	t.Equal(asset.meshes.Len(), 1)
+	t.Equal(asset.meshes[0].name, "multi")
+	t.Equal(asset.meshes[0].primitives.Len(), 2)
+	let p0 = asset.meshes[0].primitives[0]
+	t.Equal(p0.attributes.Len(), 3)
+	t.Equal(p0.vertexCount, 3)
+	t.Assert(p0.indexed, "p0 indexed")
+	T_AssertF32List(t, p0.positions, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], "p0 positions")
+	T_AssertF32List(t, p0.normals, [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0], "p0 normals")
+	T_AssertF32List(t, p0.texCoords, [0.0, 0.0, 1.0, 0.0, 0.0, 1.0], "p0 texcoords")
+	t.Equal(p0.indices.Len(), 3)
+	t.Equal(p0.indices[0] as I64, 0)
+	t.Equal(p0.indices[1] as I64, 1)
+	t.Equal(p0.indices[2] as I64, 2)
+	t.Equal(p0.material, .Some(0))
+	// Interleaved NORMAL and TEXCOORD_0 must decode from stride 32 at their byte offsets.
+	match p0.Attribute("NORMAL") {
+		.Some(a) => t.Equal(a.values.Len(), 9)
+		.None => t.Fail("NORMAL attribute missing")
+	}
+	match p0.Attribute("TEXCOORD_0") {
+		.Some(a) => {
+			t.Equal(a.componentCount, 2)
+			t.Equal(a.values.Len(), 6)
+		}
+		.None => t.Fail("TEXCOORD_0 attribute missing")
+	}
+	let p1 = asset.meshes[0].primitives[1]
+	t.Equal(p1.attributes.Len(), 1)
+	t.Assert(p1.indexed, "p1 indexed")
+	T_AssertF32List(t, p1.positions, [2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0], "p1 positions")
+	t.Equal(p1.indices.Len(), 3)
+	t.Equal(p1.indices[0] as I64, 2)
+	t.Equal(p1.indices[1] as I64, 1)
+	t.Equal(p1.indices[2] as I64, 0)
+	t.Equal(p1.material, .Some(1))
+	t.Equal(asset.materials.Len(), 2)
+	T_AssertF32List(t, asset.materials[0].baseColorFactor, [1.0, 1.0, 1.0, 1.0], "m0 default factor")
+	t.Assert(T_Near(asset.materials[0].metallicFactor, 1.0), "m0 default metallic")
+	t.Assert(T_Near(asset.materials[0].roughnessFactor, 1.0), "m0 default roughness")
+	t.Assert(T_Near(asset.materials[1].metallicFactor, 0.0), "m1 metallic 0")
+	t.Assert(T_Near(asset.materials[1].roughnessFactor, 1.0), "m1 roughness 1")
+}
+
+@Test
+fun TestEmbeddedDataUriMaterialsTexturesImages(t: ^testing.Test) {
+	let buf = T_TriangleBuffer()
+	buf.Push(0 as U8)
+	buf.Push(0 as U8)
+	let pngBytes: List[U8] = [0x89 as U8, 0x50 as U8, 0x4E as U8, 0x47 as U8, 1 as U8, 2 as U8, 3 as U8, 4 as U8]
+	var bi: I64 = 0
+	for bi < pngBytes.Len() {
+		buf.Push(pngBytes[bi])
+		bi += 1
+	}
+	t.Equal(buf.Len(), 52)
+	let inlineBytes: List[U8] = [9 as U8, 8 as U8, 7 as U8, 6 as U8]
+	let tail = "\"samplers\":[{}],\"images\":[{\"name\":\"embedded\",\"bufferView\":2,\"mimeType\":\"image/png\"},{\"name\":\"inline\",\"uri\":\"" + T_ImageDataUri("image/png", inlineBytes) + "\"}],\"textures\":[{\"name\":\"base\",\"source\":0,\"sampler\":0},{\"name\":\"nrm\",\"source\":1}],\"materials\":[{\"name\":\"pbr\",\"doubleSided\":true,\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.2,0.4,0.6,0.8],\"metallicFactor\":0.25,\"roughnessFactor\":0.75,\"baseColorTexture\":{\"index\":0}},\"normalTexture\":{\"index\":1}}],\"meshes\":[{\"name\":\"tri\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1,\"material\":0}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6},{\"buffer\":0,\"byteOffset\":44,\"byteLength\":8}]"
+	let doc = T_GltfDataUriDoc(buf, tail)
+	let asset = T_MustLoad(t, "embedded data uri", T_StringToBytes(doc), Limits.Default())
+	t.Equal(asset.images.Len(), 2)
+	t.Equal(asset.images[0].name, "embedded")
+	t.Equal(asset.images[0].mimeType, "image/png")
+	t.Equal(asset.images[0].uri, "")
+	t.Assert(T_BytesEqual(asset.images[0].bytes, pngBytes), "bufferView image bytes")
+	t.Equal(asset.images[1].name, "inline")
+	t.Equal(asset.images[1].mimeType, "image/png")
+	t.Assert(asset.images[1].uri.StartsWith("data:image/png;base64,"), "inline image keeps data uri")
+	t.Assert(T_BytesEqual(asset.images[1].bytes, inlineBytes), "inline image decoded bytes")
+	t.Equal(asset.textures.Len(), 2)
+	t.Equal(asset.textures[0].name, "base")
+	t.Equal(asset.textures[0].source, .Some(0))
+	t.Equal(asset.textures[0].sampler, .Some(0))
+	t.Equal(asset.textures[1].name, "nrm")
+	t.Equal(asset.textures[1].source, .Some(1))
+	t.Equal(asset.textures[1].sampler, .None)
+	t.Equal(asset.materials.Len(), 1)
+	t.Equal(asset.materials[0].name, "pbr")
+	t.Assert(asset.materials[0].doubleSided, "doubleSided true")
+	T_AssertF32List(t, asset.materials[0].baseColorFactor, [0.2, 0.4, 0.6, 0.8], "pbr baseColorFactor")
+	t.Assert(T_Near(asset.materials[0].metallicFactor, 0.25), "metallic 0.25")
+	t.Assert(T_Near(asset.materials[0].roughnessFactor, 0.75), "roughness 0.75")
+	t.Equal(asset.materials[0].baseColorTexture, .Some(0))
+	t.Equal(asset.materials[0].normalTexture, .Some(1))
+	let prim = asset.meshes[0].primitives[0]
+	T_AssertF32List(t, prim.positions, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], "data uri positions")
+	// Explicit LoadGltf should also handle the embedded data URI.
+	match LoadGltf(T_StringToBytes(doc), Limits.Default()) {
+		.Ok(a) => t.Equal(a.images.Len(), 2)
+		.Err(e) => t.Fail("LoadGltf embedded failed: " + e.ToString())
+	}
+}
+
+fun T_ExtLoader(uri: String) -> ?List[U8] {
+	if uri == "mesh.bin" { return .Some(T_TriangleBuffer()) }
+	if uri == "tex.bin" { return .Some([10 as U8, 20 as U8, 30 as U8]) }
+	.None
+}
+
+fun T_MissingLoader(_uri: String) -> ?List[U8] {
+	.None
+}
+
+fun T_BigResourceLoader(uri: String) -> ?List[U8] {
+	if uri == "big.bin" {
+		let out: List[U8] = []
+		var i: I64 = 0
+		for i < 600 {
+			out.Push(7 as U8)
+			i += 1
+		}
+		return .Some(out)
+	}
+	.None
+}
+
+fun T_ExternalGltfJson() -> String {
+	"{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":42,\"uri\":\"mesh.bin\"}],\"images\":[{\"name\":\"tex\",\"uri\":\"tex.bin\"}],\"meshes\":[{\"name\":\"tri\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}]}"
+}
+
+@Test
+fun TestExternalLoaderCallback(t: ^testing.Test) {
+	let docBytes = T_StringToBytes(T_ExternalGltfJson())
+	let lim = Limits.Default()
+	let asset = T_MustLoadWithLoader(t, "external loader", docBytes, T_ExtLoader, lim)
+	let prim = asset.meshes[0].primitives[0]
+	T_AssertF32List(t, prim.positions, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], "external positions")
+	t.Equal(prim.indices.Len(), 3)
+	t.Equal(asset.images.Len(), 1)
+	t.Equal(asset.images[0].name, "tex")
+	t.Equal(asset.images[0].uri, "tex.bin")
+	let expectedImg: List[U8] = [10 as U8, 20 as U8, 30 as U8]
+	t.Assert(T_BytesEqual(asset.images[0].bytes, expectedImg), "external image bytes")
+	match LoadGltfWithLoader(docBytes, T_ExtLoader, lim) {
+		.Ok(a) => t.Equal(a.images[0].bytes.Len(), 3)
+		.Err(e) => t.Fail("LoadGltfWithLoader failed: " + e.ToString())
+	}
+	// Without a loader, external resources fail with Io.
+	T_ExpectLoadErr(t, "external without loader", Load(docBytes, lim), .Io)
+	T_ExpectLoadErr(t, "external gltf without loader", LoadGltf(docBytes, lim), .Io)
+	T_ExpectLoadErr(t, "missing loader returns none", LoadWithLoader(docBytes, T_MissingLoader, lim), .Io)
+}
+
+@Test
+fun TestNodeHierarchyTransformsAndScenes(t: ^testing.Test) {
+	let json = "{\"asset\":{\"version\":\"2.0\"},\"scene\":1,\"scenes\":[{\"name\":\"scene0\",\"nodes\":[0]},{\"name\":\"scene1\",\"nodes\":[4]}],\"nodes\":[{\"name\":\"root\",\"translation\":[1,2,3],\"rotation\":[0,0,0.7071067811865476,0.7071067811865476],\"scale\":[2,2,2],\"children\":[1,2]},{\"name\":\"childMatrix\",\"matrix\":[1,0,0,0,0,1,0,0,0,0,1,0,4,5,6,1]},{\"name\":\"childTRS\",\"translation\":[0,0,1],\"children\":[3]},{\"name\":\"grandchild\",\"translation\":[0,1,0]},{\"name\":\"root2\",\"translation\":[7,8,9],\"rotation\":[0,0,0,1],\"scale\":[1,1,1]}]}"
+	let asset = T_MustLoad(t, "node hierarchy", T_StringToBytes(json), Limits.Default())
+	t.Equal(asset.nodes.Len(), 5)
+	t.Equal(asset.scenes.Len(), 2)
+	t.Equal(asset.scenes[0].name, "scene0")
+	t.Equal(asset.scenes[0].roots.Len(), 1)
+	t.Equal(asset.scenes[0].roots[0], 0)
+	t.Equal(asset.scenes[1].name, "scene1")
+	t.Equal(asset.scenes[1].roots[0], 4)
+	t.Equal(asset.defaultScene, 1)
+	match asset.DefaultScene() {
+		.Some(s) => t.Equal(s.name, "scene1")
+		.None => t.Fail("DefaultScene should be scene 1")
+	}
+	t.Equal(asset.nodes[0].name, "root")
+	t.Equal(asset.nodes[0].mesh, .None)
+	t.Equal(asset.nodes[0].children.Len(), 2)
+	T_AssertF32List(t, asset.nodes[0].localMatrix, [0.0, 2.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 2.0, 3.0, 1.0], "root local matrix")
+	T_AssertF32List(t, asset.nodes[0].worldMatrix, [0.0, 2.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 2.0, 3.0, 1.0], "root world matrix")
+	T_AssertF32List(t, asset.nodes[1].localMatrix, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 4.0, 5.0, 6.0, 1.0], "childMatrix local")
+	T_AssertF32List(t, asset.nodes[1].worldMatrix, [0.0, 2.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, -9.0, 10.0, 15.0, 1.0], "childMatrix world")
+	T_AssertF32List(t, asset.nodes[2].localMatrix, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0], "childTRS local")
+	T_AssertF32List(t, asset.nodes[2].worldMatrix, [0.0, 2.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 2.0, 5.0, 1.0], "childTRS world")
+	T_AssertF32List(t, asset.nodes[3].localMatrix, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0], "grandchild local")
+	T_AssertF32List(t, asset.nodes[3].worldMatrix, [0.0, 2.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, -1.0, 2.0, 5.0, 1.0], "grandchild world")
+	T_AssertF32List(t, asset.nodes[4].worldMatrix, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 7.0, 8.0, 9.0, 1.0], "root2 world")
+}
+
+@Test
+fun TestAccessorFormatsNormalizedAndNonIndexed(t: ^testing.Test) {
+	let buf: List[U8] = []
+	T_AppendF32s(buf, T_TrianglePositions()) // 36 bytes
+	let colors: List[U8] = [255 as U8, 0 as U8, 0 as U8, 255 as U8, 0 as U8, 255 as U8, 0 as U8, 128 as U8, 0 as U8, 0 as U8, 255 as U8, 0 as U8]
+	var ci: I64 = 0
+	for ci < colors.Len() {
+		buf.Push(colors[ci])
+		ci += 1
+	}
+	T_AppendU16LE(buf, 0u16)
+	T_AppendU16LE(buf, 0u16)
+	T_AppendU16LE(buf, 65535u16)
+	T_AppendU16LE(buf, 0u16)
+	T_AppendU16LE(buf, 0u16)
+	T_AppendU16LE(buf, 32768u16)
+	// 3 copies of the identity MAT4 (192 bytes).
+	var m: I64 = 0
+	let ident: List[F32] = [1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32]
+	for m < 3 {
+		T_AppendF32s(buf, ident)
+		m += 1
+	}
+	T_AppendU32LE(buf, 0u32)
+	T_AppendU32LE(buf, 2u32)
+	T_AppendU32LE(buf, 1u32)
+	t.Equal(buf.Len(), 264)
+	let tail = "\"meshes\":[{\"name\":\"formats\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"COLOR_0\":1,\"TEXCOORD_0\":2,\"CUSTOM_M\":3},\"indices\":4},{\"attributes\":{\"POSITION\":0}}]},{\"name\":\"zero\",\"primitives\":[{\"attributes\":{\"POSITION\":5}}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5121,\"normalized\":true,\"count\":3,\"type\":\"VEC4\"},{\"bufferView\":2,\"componentType\":5123,\"normalized\":true,\"count\":3,\"type\":\"VEC2\"},{\"bufferView\":3,\"componentType\":5126,\"count\":3,\"type\":\"MAT4\"},{\"bufferView\":4,\"componentType\":5125,\"count\":3,\"type\":\"SCALAR\"},{\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":12},{\"buffer\":0,\"byteOffset\":48,\"byteLength\":12},{\"buffer\":0,\"byteOffset\":60,\"byteLength\":192},{\"buffer\":0,\"byteOffset\":252,\"byteLength\":12}]"
+	let doc = T_GltfDataUriDoc(buf, tail)
+	let asset = T_MustLoad(t, "accessor formats", T_StringToBytes(doc), Limits.Default())
+	t.Equal(asset.meshes.Len(), 2)
+	let p0 = asset.meshes[0].primitives[0]
+	t.Equal(p0.attributes.Len(), 4)
+	T_AssertF32List(t, p0.positions, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], "formats positions")
+	t.Equal(p0.indices.Len(), 3)
+	t.Equal(p0.indices[0] as I64, 0)
+	t.Equal(p0.indices[1] as I64, 2)
+	t.Equal(p0.indices[2] as I64, 1)
+	t.Assert(p0.indexed, "formats indexed")
+	match p0.Attribute("COLOR_0") {
+		.Some(a) => {
+			t.Equal(a.componentCount, 4)
+			T_AssertF32List(t, a.values, [1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 128.0 / 255.0, 0.0, 0.0, 1.0, 0.0], "normalized U8 colors")
+		}
+		.None => t.Fail("COLOR_0 missing")
+	}
+	match p0.Attribute("TEXCOORD_0") {
+		.Some(a) => {
+			t.Equal(a.componentCount, 2)
+			T_AssertF32List(t, a.values, [0.0, 0.0, 1.0, 0.0, 0.0, 32768.0 / 65535.0], "normalized U16 texcoords")
+		}
+		.None => t.Fail("TEXCOORD_0 missing")
+	}
+	match p0.Attribute("CUSTOM_M") {
+		.Some(a) => {
+			t.Equal(a.componentCount, 16)
+			t.Equal(a.values.Len(), 48)
+			T_AssertIdentity(t, T_SliceF32(a.values, 0, 16), "MAT4 first element")
+			T_AssertIdentity(t, T_SliceF32(a.values, 32, 16), "MAT4 third element")
+		}
+		.None => t.Fail("CUSTOM_M missing")
+	}
+	let p1 = asset.meshes[0].primitives[1]
+	t.Assert(!p1.indexed, "non-indexed primitive")
+	t.Equal(p1.indices.Len(), 3)
+	t.Equal(p1.indices[0] as I64, 0)
+	t.Equal(p1.indices[1] as I64, 1)
+	t.Equal(p1.indices[2] as I64, 2)
+	t.Equal(p1.material, .None)
+	let pz = asset.meshes[1].primitives[0]
+	T_AssertF32List(t, pz.positions, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "zero-filled accessor positions")
+	t.Equal(pz.indices.Len(), 2)
+	t.Assert(!pz.indexed, "zero primitive generated indices")
+}
+
+fun T_SliceF32(vals: List[F32], start: I64, length: I64) -> List[F32] {
+	let out = List[F32].WithCapacity(length)
+	var i: I64 = 0
+	for i < length {
+		out.Push(vals[start + i])
+		i += 1
+	}
+	out
+}
+
+@Test
+fun TestLimitsDefaultsAndValidation(t: ^testing.Test) {
+	let lim = Limits.Default()
+	t.Equal(lim.maxBytes, DEFAULT_MAX_BYTES)
+	t.Equal(lim.maxNodes, DEFAULT_MAX_NODES)
+	t.Equal(lim.maxDepth, DEFAULT_MAX_DEPTH)
+	t.Equal(lim.maxVertices, DEFAULT_MAX_VERTICES)
+	t.Equal(lim.maxIndices, DEFAULT_MAX_INDICES)
+	t.Equal(DEFAULT_MAX_BYTES, 67_108_864)
+	t.Equal(DEFAULT_MAX_NODES, 4_096)
+	t.Equal(DEFAULT_MAX_DEPTH, 128)
+	t.Equal(DEFAULT_MAX_VERTICES, 1_000_000)
+	t.Equal(DEFAULT_MAX_INDICES, 3_000_000)
+	match lim.Validate() {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("default limits should validate: " + e.ToString())
+	}
+	let custom = Limits{
+		maxBytes: 1024
+		maxNodes: 16
+		maxDepth: 8
+		maxVertices: 64
+		maxIndices: 128
+	}
+	match custom.Validate() {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("custom limits should validate: " + e.ToString())
+	}
+	t.Equal(Version(), "0.1.0")
+	t.Equal(VERSION, "0.1.0")
+	T_ExpectUnitErr(t, "maxBytes 0", Limits{ maxBytes: 0 }.Validate(), .InvalidFormat)
+	T_ExpectUnitErr(t, "maxBytes negative", Limits{ maxBytes: -1 }.Validate(), .InvalidFormat)
+	T_ExpectUnitErr(t, "maxNodes 0", Limits{ maxNodes: 0 }.Validate(), .InvalidFormat)
+	T_ExpectUnitErr(t, "maxNodes negative", Limits{ maxNodes: -2 }.Validate(), .InvalidFormat)
+	T_ExpectUnitErr(t, "maxDepth 0", Limits{ maxDepth: 0 }.Validate(), .InvalidFormat)
+	T_ExpectUnitErr(t, "maxParticipants", Limits{ maxDepth: -3 }.Validate(), .InvalidFormat)
+	T_ExpectUnitErr(t, "maxVertices 0", Limits{ maxVertices: 0 }.Validate(), .InvalidFormat)
+	T_ExpectUnitErr(t, "maxVertices negative", Limits{ maxVertices: -4 }.Validate(), .InvalidFormat)
+	T_ExpectUnitErr(t, "maxIndices 0", Limits{ maxIndices: 0 }.Validate(), .InvalidFormat)
+	T_ExpectUnitErr(t, "maxIndices negative", Limits{ maxIndices: -5 }.Validate(), .InvalidFormat)
+}
+
+// --- Negative / security tests ---
+
+@Test
+fun TestNegativeGlbContainer(t: ^testing.Test) {
+	let lim = Limits.Default()
+	let good = T_MinimalGlb()
+	let badMagic = T_CloneBytes(good)
+	badMagic.Set(0, 0x58 as U8)
+	T_ExpectLoadErr(t, "glb bad magic", LoadGlb(badMagic, lim), .Parse)
+	T_ExpectLoadErr(t, "glb auto bad magic", Load(badMagic, lim), .Parse)
+
+	let badVersion = T_CloneBytes(good)
+	T_SetU32LE(badVersion, 4, 3u32)
+	T_ExpectLoadErr(t, "glb bad version", LoadGlb(badVersion, lim), .Unsupported)
+
+	let longer = T_CloneBytes(good)
+	T_SetU32LE(longer, 8, (good.Len() + 4) as U32)
+	T_ExpectLoadErr(t, "glb declared length larger", LoadGlb(longer, lim), .Parse)
+
+	let shorter = T_CloneBytes(good)
+	T_SetU32LE(shorter, 8, (good.Len() - 4) as U32)
+	T_ExpectLoadErr(t, "glb declared length smaller", LoadGlb(shorter, lim), .Parse)
+
+	T_ExpectLoadErr(t, "glb truncated header", LoadGlb(T_SliceBytes(good, 0, 8), lim), .Parse)
+	T_ExpectLoadErr(t, "glb truncated payload", LoadGlb(T_SliceBytes(good, 0, good.Len() - 4), lim), .Parse)
+	T_ExpectLoadErr(t, "glb missing json chunk", LoadGlb(T_GlbHeaderOnly(12), lim), .Parse)
+
+	let shortChunkHdr = T_GlbHeaderOnly(16)
+	T_AppendU32LE(shortChunkHdr, 0u32)
+	T_ExpectLoadErr(t, "glb truncated chunk header", LoadGlb(shortChunkHdr, lim), .Parse)
+
+	let chunkOutOfBounds = T_GlbHeaderOnly(20)
+	T_AppendU32LE(chunkOutOfBounds, 4u32)
+	T_AppendU32LE(chunkOutOfBounds, 0x4E4F534Au32)
+	T_ExpectLoadErr(t, "glb chunk out of bounds", LoadGlb(chunkOutOfBounds, lim), .Parse)
+
+	let unaligned = T_GlbHeaderOnly(15)
+	T_AppendU32LE(unaligned, 2u32)
+	T_AppendU32LE(unaligned, 0x4E4F534Au32)
+	unaligned.Push(b'{')
+	unaligned.Push(b'}')
+	T_ExpectLoadErr(t, "glb chunk unaligned", LoadGlb(unaligned, lim), .Parse)
+
+	let hugeChunk = T_GlbHeaderOnly(20)
+	T_AppendU32LE(hugeChunk, 0xFFFFFFFFu32)
+	T_AppendU32LE(hugeChunk, 0x4E4F534Au32)
+	T_ExpectLoadErr(t, "glb chunk length overflow", LoadGlb(hugeChunk, lim), .Parse)
+
+	let jsonChunk = T_MakeChunk(0x4E4F534Au32, T_StringToBytes(T_MinimalGlbJson()), b' ')
+	let binChunk = T_MakeChunk(0x004E4942u32, T_TriangleBuffer(), 0 as U8)
+	let dupJson: List[List[U8]] = [jsonChunk, jsonChunk]
+	T_ExpectLoadErr(t, "glb duplicate json chunk", LoadGlb(T_BuildGlbChunks(dupJson), lim), .Parse)
+	let binBeforeJson: List[List[U8]] = [binChunk, jsonChunk]
+	T_ExpectLoadErr(t, "glb bin before json", LoadGlb(T_BuildGlbChunks(binBeforeJson), lim), .Parse)
+	let dupBin: List[List[U8]] = [jsonChunk, binChunk, binChunk]
+	T_ExpectLoadErr(t, "glb duplicate bin chunk", LoadGlb(T_BuildGlbChunks(dupBin), lim), .Parse)
+
+	let jsonBinUri = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"x.bin\",\"byteLength\":4}]}"
+	T_ExpectLoadErr(t, "glb bin chunk with buffer uri", LoadGlb(T_BuildGlb(jsonBinUri, T_MakeZeroBytes(4), true), lim), .InvalidFormat)
+
+	let jsonNoUri = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":4}]}"
+	T_ExpectLoadErr(t, "glb buffer without bin chunk", LoadGlb(T_BuildGlb(jsonNoUri, [], false), lim), .InvalidFormat)
+}
+
+@Test
+fun TestNegativeJsonSyntaxAndAsset(t: ^testing.Test) {
+	let lim = Limits.Default()
+	T_ExpectLoadErr(t, "json truncated", Load(T_StringToBytes("{\"asset\":{\"version\":\"2.0\"}"), lim), .Parse)
+	T_ExpectLoadErr(t, "json trailing comma", Load(T_StringToBytes("{\"asset\":{\"version\":\"2.0\",}}"), lim), .Parse)
+	T_ExpectLoadErr(t, "json trailing data", Load(T_StringToBytes("{\"asset\":{\"version\":\"2.0\"}} x"), lim), .Parse)
+	T_ExpectLoadErr(t, "json leading zero", Load(T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"scene\":01}"), lim), .Parse)
+	T_ExpectLoadErr(t, "json invalid utf8", Load([0xFF as U8, 0xFE as U8, 0xFD as U8], lim), .Parse)
+	T_ExpectLoadErr(t, "json empty", Load([], lim), .Parse)
+	T_ExpectLoadErr(t, "json root array", Load(T_StringToBytes("[]"), lim), .InvalidFormat)
+	T_ExpectLoadErr(t, "json missing asset", Load(T_StringToBytes("{\"scenes\":[]}"), lim), .InvalidFormat)
+	T_ExpectLoadErr(t, "json missing asset version", Load(T_StringToBytes("{\"asset\":{}}"), lim), .InvalidFormat)
+	T_ExpectLoadErr(t, "json gltf 1.0", Load(T_StringToBytes("{\"asset\":{\"version\":\"1.0\"}}"), lim), .Unsupported)
+	T_ExpectLoadErr(t, "json required draco extension", Load(T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"extensionsRequired\":[\"KHR_draco_mesh_compression\"]}"), lim), .Unsupported)
+	T_ExpectLoadErr(t, "json bad children type", Load(T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"children\":\"bad\"}]}"), lim), .InvalidFormat)
+	T_ExpectLoadErr(t, "json bad translation length", Load(T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"translation\":[1,2]}]}"), lim), .InvalidFormat)
+	T_ExpectLoadErr(t, "json bad baseColorFactor length", Load(T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1]}}]}"), lim), .InvalidFormat)
+	T_ExpectLoadErr(t, "json duplicate attribute semantic", Load(T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"POSITION\":0}}]}]}"), lim), .InvalidFormat)
+	let badUriDoc = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":1,\"uri\":\"data:application/octet-stream;base64,***\"}]}"
+	T_ExpectLoadErr(t, "data uri invalid base64", Load(T_StringToBytes(badUriDoc), lim), .Parse)
+	let nonBase64Doc = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":1,\"uri\":\"data:text/plain,hello\"}]}"
+	T_ExpectLoadErr(t, "data uri non base64", Load(T_StringToBytes(nonBase64Doc), lim), .Unsupported)
+	let noCommaDoc = "{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"data:image/png;base64\"}]}"
+	T_ExpectLoadErr(t, "data uri missing comma", Load(T_StringToBytes(noCommaDoc), lim), .InvalidFormat)
+}
+
+@Test
+fun TestNegativeLimitsAndBudgets(t: ^testing.Test) {
+	let lim = Limits.Default()
+	T_ExpectLoadErr(t, "load invalid limits", Load(T_MinimalGlb(), Limits{ maxBytes: 0 }), .InvalidFormat)
+	T_ExpectLoadErr(t, "input exceeds maxBytes", Load(T_MinimalGlb(), Limits{ maxBytes: 20 }), .LimitExceeded)
+
+	let nodes2 = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{},{}]}")
+	T_ExpectLoadErr(t, "maxNodes exceeded", Load(nodes2, Limits{ maxNodes: 1 }), .LimitExceeded)
+
+	let chain = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"children\":[1]},{\"children\":[2]},{}]}")
+	T_ExpectLoadErr(t, "maxDepth exceeded", Load(chain, Limits{ maxDepth: 2 }), .LimitExceeded)
+
+	T_ExpectLoadErr(t, "maxVertices exceeded", Load(T_MinimalGlb(), Limits{ maxVertices: 2 }), .LimitExceeded)
+	T_ExpectLoadErr(t, "maxIndices exceeded", Load(T_MinimalGlb(), Limits{ maxIndices: 2 }), .LimitExceeded)
+
+	let bigDoc = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":600,\"uri\":\"big.bin\"}]}")
+	T_ExpectLoadErr(t, "external buffer exceeds maxBytes", LoadWithLoader(bigDoc, T_BigResourceLoader, Limits{ maxBytes: 500 }), .LimitExceeded)
+
+	let shortDoc = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":100,\"uri\":\"mesh.bin\"}]}")
+	T_ExpectLoadErr(t, "external buffer shorter than byteLength", LoadWithLoader(shortDoc, T_ExtLoader, lim), .InvalidFormat)
+}
+
+@Test
+fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
+	let lim = Limits.Default()
+	let buf = T_MakeZeroBytes(64)
+
+	// Valid accessor/view scaffold for isolating each violation.
+	let meshPos = "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}]"
+	let accPos = "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}]"
+	let view36 = "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}]"
+	let docOk = T_GltfDataUriDoc(buf, meshPos + "," + accPos + "," + view36)
+	match Load(T_StringToBytes(docOk), lim) {
+		.Ok(a) => t.Equal(a.meshes[0].primitives[0].vertexCount, 3)
+		.Err(e) => t.Fail("scaffold doc should load: " + e.ToString())
+	}
+
+	// Accessor needs 48 bytes in a 36-byte view.
+	let accBounds = "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"}]"
+	T_ExpectLoadErr(t, "accessor out of view bounds", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accBounds + "," + view36)), lim), .OutOfBounds)
+
+	// BufferView exceeds buffer.
+	let viewBig = "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":65}]"
+	T_ExpectLoadErr(t, "bufferView out of buffer bounds", Load(T_StringToBytes(T_GltfDataUriDoc(buf, viewBig)), lim), .OutOfBounds)
+
+	// BufferView offset + length overflows I64.
+	let viewOverflow = "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":9223372036854775800,\"byteLength\":100}]"
+	T_ExpectLoadErr(t, "bufferView offset overflow", Load(T_StringToBytes(T_GltfDataUriDoc(buf, viewOverflow)), lim), .OutOfBounds)
+
+	// BufferView index points to missing buffer.
+	let viewBufferOob = "\"bufferViews\":[{\"buffer\":1,\"byteOffset\":0,\"byteLength\":4}]"
+	T_ExpectLoadErr(t, "bufferView buffer index out of range", Load(T_StringToBytes(T_GltfDataUriDoc(buf, viewBufferOob)), lim), .OutOfBounds)
+
+	// Accessor points to missing bufferView.
+	let accViewOob = "\"accessors\":[{\"bufferView\":5,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}]"
+	T_ExpectLoadErr(t, "accessor bufferView index out of range", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accViewOob + "," + view36)), lim), .OutOfBounds)
+
+	// Accessor end offset overflow.
+	let accOverflow = "\"accessors\":[{\"bufferView\":0,\"byteOffset\":9223372036854775800,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}]"
+	T_ExpectLoadErr(t, "accessor end offset overflow", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accOverflow + "," + view36)), lim), .OutOfBounds)
+
+	// byteStride violations (validated on bufferView).
+	let strideZeroView = "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36,\"byteStride\":0}]"
+	T_ExpectLoadErr(t, "byteStride zero", Load(T_StringToBytes(T_GltfDataUriDoc(buf, strideZeroView)), lim), .InvalidFormat)
+	let strideUnalignedView = "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36,\"byteStride\":6}]"
+	T_ExpectLoadErr(t, "byteStride not multiple of 4", Load(T_StringToBytes(T_GltfDataUriDoc(buf, strideUnalignedView)), lim), .InvalidFormat)
+	let strideTooBigView = "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36,\"byteStride\":256}]"
+	T_ExpectLoadErr(t, "byteStride too large", Load(T_StringToBytes(T_GltfDataUriDoc(buf, strideTooBigView)), lim), .InvalidFormat)
+	let strideSmallView = "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":64,\"byteStride\":8}]"
+	T_ExpectLoadErr(t, "byteStride smaller than element", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accPos + "," + strideSmallView)), lim), .InvalidFormat)
+
+	// Misaligned accessor offset.
+	let accMisaligned = "\"accessors\":[{\"bufferView\":0,\"byteOffset\":2,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}]"
+	T_ExpectLoadErr(t, "accessor misaligned offset", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accMisaligned + "," + view36)), lim), .InvalidFormat)
+
+	// normalized=true on FLOAT is invalid.
+	let accNormFloat = "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"normalized\":true,\"count\":1,\"type\":\"VEC3\"}]"
+	T_ExpectLoadErr(t, "normalized float accessor", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accNormFloat + "," + view36)), lim), .InvalidFormat)
+
+	// Unsupported componentType / accessor type / sparse.
+	let accByte = "\"accessors\":[{\"bufferView\":0,\"componentType\":5120,\"count\":1,\"type\":\"VEC3\"}]"
+	T_ExpectLoadErr(t, "unsupported signed byte component", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accByte + "," + view36)), lim), .Unsupported)
+	let accUnknownComp = "\"accessors\":[{\"bufferView\":0,\"componentType\":9999,\"count\":1,\"type\":\"VEC3\"}]"
+	T_ExpectLoadErr(t, "unsupported unknown componentType", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accUnknownComp + "," + view36)), lim), .Unsupported)
+	let accMat2 = "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"MAT2\"}]"
+	T_ExpectLoadErr(t, "unsupported MAT2 accessor type", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accMat2 + "," + view36)), lim), .Unsupported)
+	let accSparse = "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\",\"sparse\":{}}]"
+	T_ExpectLoadErr(t, "sparse accessor unsupported", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accSparse + "," + view36)), lim), .Unsupported)
+
+	// Optional bufferView absent must have byteOffset 0 and decode zero.
+	let accNoViewOffset = "\"accessors\":[{\"byteOffset\":4,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}]"
+	T_ExpectLoadErr(t, "accessor without view nonzero offset", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accNoViewOffset)), lim), .InvalidFormat)
+
+	// Negative values.
+	let accNegCount = "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":-1,\"type\":\"VEC3\"}]"
+	T_ExpectLoadErr(t, "accessor negative count", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accNegCount + "," + view36)), lim), .InvalidFormat)
+	let accNegOffset = "\"accessors\":[{\"bufferView\":0,\"byteOffset\":-4,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}]"
+	T_ExpectLoadErr(t, "accessor negative offset", Load(T_StringToBytes(T_GltfDataUriDoc(buf, accNegOffset + "," + view36)), lim), .InvalidFormat)
+	let viewNegOffset = "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":-1,\"byteLength\":4}]"
+	T_ExpectLoadErr(t, "bufferView negative offset", Load(T_StringToBytes(T_GltfDataUriDoc(buf, viewNegOffset)), lim), .InvalidFormat)
+}
+
+@Test
+fun TestNegativePrimitiveDecodingAndMaterials(t: ^testing.Test) {
+	let lim = Limits.Default()
+	let tailBase = "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}]"
+	let goodDoc = T_GltfDataUriDoc(T_TriangleBuffer(), tailBase)
+	match Load(T_StringToBytes(goodDoc), lim) {
+		.Ok(a) => t.Equal(a.meshes[0].primitives[0].indices.Len(), 3)
+		.Err(e) => t.Fail("primitive scaffold should load: " + e.ToString())
+	}
+
+	let badIdxBuf = T_TriangleBuffer()
+	badIdxBuf.Set(40, 3 as U8)
+	badIdxBuf.Set(41, 0 as U8)
+	T_ExpectLoadErr(t, "index out of vertex range", Load(T_StringToBytes(T_GltfDataUriDoc(badIdxBuf, tailBase)), lim), .OutOfBounds)
+
+	let u8IdxTail = "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5121,\"count\":3,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":3}]"
+	let u8IdxBuf = T_TriangleBuffer()
+	u8IdxBuf.Set(36, 0 as U8)
+	u8IdxBuf.Set(37, 1 as U8)
+	u8IdxBuf.Set(38, 9 as U8)
+	T_ExpectLoadErr(t, "u8 index out of vertex range", Load(T_StringToBytes(T_GltfDataUriDoc(u8IdxBuf, u8IdxTail)), lim), .OutOfBounds)
+
+	let idxFloatTail = "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}]"
+	T_ExpectLoadErr(t, "float index accessor unsupported", Load(T_StringToBytes(T_GltfDataUriDoc(T_TriangleBuffer(), idxFloatTail)), lim), .Unsupported)
+
+	let modeTail = "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"mode\":7}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}]"
+	T_ExpectLoadErr(t, "unsupported primitive mode", Load(T_StringToBytes(T_GltfDataUriDoc(T_TriangleBuffer(), modeTail)), lim), .Unsupported)
+
+	let noPosTail = "\"meshes\":[{\"primitives\":[{\"attributes\":{\"NORMAL\":0}}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}]"
+	T_ExpectLoadErr(t, "missing POSITION attribute", Load(T_StringToBytes(T_GltfDataUriDoc(T_TriangleBuffer(), noPosTail)), lim), .InvalidFormat)
+
+	let badPosTail = "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5123,\"count\":3,\"type\":\"VEC2\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":12}]"
+	T_ExpectLoadErr(t, "POSITION wrong accessor type", Load(T_StringToBytes(T_GltfDataUriDoc(T_TriangleBuffer(), badPosTail)), lim), .InvalidFormat)
+
+	let mismatchTail = "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1}}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":0,\"byteLength\":24}]"
+	T_ExpectLoadErr(t, "attribute count mismatch", Load(T_StringToBytes(T_GltfDataUriDoc(T_TriangleBuffer(), mismatchTail)), lim), .InvalidFormat)
+
+	let matOobTail = "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":1}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}]"
+	T_ExpectLoadErr(t, "material index out of range", Load(T_StringToBytes(T_GltfDataUriDoc(T_TriangleBuffer(), matOobTail)), lim), .OutOfBounds)
+
+	let texOobTail = "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}]"
+	T_ExpectLoadErr(t, "material texture index out of range", Load(T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}]}"), lim), .OutOfBounds)
+
+	let texSourceOob = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"textures\":[{\"source\":0}]}")
+	T_ExpectLoadErr(t, "texture source out of range", Load(texSourceOob, lim), .OutOfBounds)
+	let texSamplerOob = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"textures\":[{\"sampler\":0}]}")
+	T_ExpectLoadErr(t, "texture sampler out of range", Load(texSamplerOob, lim), .OutOfBounds)
+
+	// Non-finite F32 in binary data.
+	let nanBuf = T_MakeZeroBytes(12)
+	nanBuf.Set(0, 0x00 as U8)
+	nanBuf.Set(1, 0x00 as U8)
+	nanBuf.Set(2, 0xC0 as U8)
+	nanBuf.Set(3, 0x7F as U8)
+	let nanTail = "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":12}]"
+	T_ExpectLoadErr(t, "non-finite float in accessor", Load(T_StringToBytes(T_GltfDataUriDoc(nanBuf, nanTail)), lim), .InvalidFormat)
+}
+
+@Test
+fun TestNegativeNodesScenesImagesAndResources(t: ^testing.Test) {
+	let lim = Limits.Default()
+	let cycle2 = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"children\":[1]},{\"children\":[0]}]}")
+	T_ExpectLoadErr(t, "cycle two nodes", Load(cycle2, lim), .InvalidFormat)
+	let selfCycle = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"children\":[0]}]}")
+	T_ExpectLoadErr(t, "self cycle node", Load(selfCycle, lim), .InvalidFormat)
+	let childOob = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"children\":[5]}]}")
+	T_ExpectLoadErr(t, "child index out of range", Load(childOob, lim), .OutOfBounds)
+	let multiParent = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"children\":[2]},{\"children\":[2]},{}]}")
+	T_ExpectLoadErr(t, "node multiple parents", Load(multiParent, lim), .InvalidFormat)
+	let sceneParentRoot = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"children\":[1]},{}],\"scenes\":[{\"nodes\":[1]}]}")
+	T_ExpectLoadErr(t, "scene root has parent", Load(sceneParentRoot, lim), .InvalidFormat)
+	let sceneRootOob = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"scenes\":[{\"nodes\":[5]}]}")
+	T_ExpectLoadErr(t, "scene root out of range", Load(sceneRootOob, lim), .OutOfBounds)
+	let sceneIndexOob = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"scene\":1,\"scenes\":[{\"nodes\":[]}]}")
+	T_ExpectLoadErr(t, "default scene index out of range", Load(sceneIndexOob, lim), .OutOfBounds)
+	let meshOob = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":2}]}")
+	T_ExpectLoadErr(t, "node mesh index out of range", Load(meshOob, lim), .OutOfBounds)
+	let matrixTrs = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"matrix\":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],\"translation\":[1,2,3]}]}")
+	T_ExpectLoadErr(t, "node matrix and trs", Load(matrixTrs, lim), .InvalidFormat)
+	let zeroQuat = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"rotation\":[0,0,0,0]}]}")
+	T_ExpectLoadErr(t, "zero rotation quaternion", Load(zeroQuat, lim), .InvalidFormat)
+	let shortMatrix = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"matrix\":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0]}]}")
+	T_ExpectLoadErr(t, "node matrix wrong length", Load(shortMatrix, lim), .InvalidFormat)
+
+	let imgBoth = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"a.png\",\"bufferView\":0}]}")
+	T_ExpectLoadErr(t, "image both uri and bufferView", Load(imgBoth, lim), .InvalidFormat)
+	let imgNeither = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"name\":\"empty\"}]}")
+	T_ExpectLoadErr(t, "image neither uri nor bufferView", Load(imgNeither, lim), .InvalidFormat)
+	let imgViewOob = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"bufferView\":0}]}")
+	T_ExpectLoadErr(t, "image bufferView out of range", Load(imgViewOob, lim), .OutOfBounds)
+	let imgEmptyUri = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"\"}]}")
+	T_ExpectLoadErr(t, "image empty uri", Load(imgEmptyUri, lim), .InvalidFormat)
+
+	let bufferNoUri = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":4}]}")
+	T_ExpectLoadErr(t, "json buffer without uri", LoadGltf(bufferNoUri, lim), .InvalidFormat)
+	let bufferNegLen = T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":-1}]}")
+	T_ExpectLoadErr(t, "buffer negative byteLength", Load(bufferNegLen, lim), .InvalidFormat)
+}

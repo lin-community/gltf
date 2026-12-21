@@ -1,0 +1,712 @@
+//! Pure-Lin glTF 2.0 / GLB loader (static mesh subset) with safe limits and
+//! GPU-agnostic decoded output.
+
+import core.math
+
+const FORMAT_AUTO: I64 = 0
+const FORMAT_GLB: I64 = 1
+const FORMAT_GLTF: I64 = 2
+const MAX_U32_AS_I64: I64 = 4294967295
+
+fun NoLoader(_uri: String) -> ?List[U8] {
+	.None
+}
+
+/// Returns `true` when `data` begins with the 4-byte GLB magic `glTF`.
+fun HasGlbMagic(data: List[U8]) -> Bool {
+	data.Len() >= 4 && data[0] == 0x67 as U8 && data[1] == 0x6C as U8 && data[2] == 0x54 as U8 && data[3] == 0x46 as U8
+}
+
+/// Loads a glTF 2.0 JSON or GLB asset with default external-resource behavior.
+///
+/// Format is auto-detected from the GLB magic. External non-data URIs fail with
+/// `.Io`; use `LoadWithLoader` to resolve them through a callback.
+pub fun Load(data: List[U8], limits: Limits) -> GltfAsset ! GltfError {
+	LoadInternal(data, NoLoader, false, limits, FORMAT_AUTO)
+}
+
+/// Loads a glTF 2.0 JSON or GLB asset, resolving external buffer/image URIs via `loader`.
+pub fun LoadWithLoader(data: List[U8], loader: (String) -> ?List[U8], limits: Limits) -> GltfAsset ! GltfError {
+	LoadInternal(data, loader, true, limits, FORMAT_AUTO)
+}
+
+/// Explicitly loads a binary GLB container.
+pub fun LoadGlb(data: List[U8], limits: Limits) -> GltfAsset ! GltfError {
+	LoadInternal(data, NoLoader, false, limits, FORMAT_GLB)
+}
+
+/// Explicitly loads a JSON `.gltf` document without an external resource loader.
+pub fun LoadGltf(data: List[U8], limits: Limits) -> GltfAsset ! GltfError {
+	LoadInternal(data, NoLoader, false, limits, FORMAT_GLTF)
+}
+
+/// Explicitly loads a JSON `.gltf` document, resolving external URIs via `loader`.
+pub fun LoadGltfWithLoader(data: List[U8], loader: (String) -> ?List[U8], limits: Limits) -> GltfAsset ! GltfError {
+	LoadInternal(data, loader, true, limits, FORMAT_GLTF)
+}
+
+fun LoadInternal(data: List[U8], loader: (String) -> ?List[U8], hasLoader: Bool, limits: Limits, format: I64) -> GltfAsset ! GltfError {
+	try limits.Validate()
+	if data.Len() > limits.maxBytes {
+		return .Err(GltfError.New(.LimitExceeded, "input document exceeds maxBytes limit of " + I64ToString(limits.maxBytes)))
+	}
+	var isGlb = false
+	if format == FORMAT_GLB {
+		isGlb = true
+	} else if format == FORMAT_AUTO {
+		isGlb = HasGlbMagic(data)
+	}
+	var jsonBytes: List[U8] = []
+	var glbBin: ?List[U8] = .None
+	if isGlb {
+		let container = try ParseGlb(data)
+		jsonBytes = container.json
+		if container.hasBin {
+			glbBin = .Some(container.bin)
+		}
+	} else {
+		jsonBytes = data
+	}
+	let raw = try ExtractGltf(jsonBytes, limits)
+	if raw.requiredExtensions.Len() > 0 {
+		return .Err(GltfError.New(.Unsupported, "unsupported required extension: " + raw.requiredExtensions[0]))
+	}
+	var budget = Budget.New(limits)
+	let buffers = try ResolveBuffers(raw.buffers, isGlb, glbBin, loader, hasLoader, var budget)
+	try ValidateBufferViews(raw.bufferViews, buffers)
+	let images = try ResolveImages(raw.images, raw.bufferViews, buffers, loader, hasLoader, var budget)
+	let textures = try BuildTextures(raw.textures, images.Len(), raw.samplerCount)
+	let materials = try BuildMaterials(raw.materials, textures.Len())
+	let meshes = try BuildMeshes(raw.meshes, raw.accessors, raw.bufferViews, buffers, materials.Len(), var budget)
+	let hierarchy = try BuildHierarchy(raw.nodes, raw.scenes, raw.defaultScene, meshes.Len(), limits)
+	.Ok(GltfAsset{
+		scenes: hierarchy.scenes
+		defaultScene: hierarchy.defaultScene
+		nodes: hierarchy.nodes
+		meshes: meshes
+		materials: materials
+		textures: textures
+		images: images
+	})
+}
+
+// --- Resource resolution ---
+
+fun ResolveBuffers(rawBuffers: List[RawBuffer], isGlb: Bool, glbBin: ?List[U8], loader: (String) -> ?List[U8], hasLoader: Bool, var budget: Budget) -> List[BufferData] ! GltfError {
+	var hasBinChunk = false
+	match glbBin {
+		.Some(_) => {
+			hasBinChunk = true
+		}
+		.None => {}
+	}
+	if hasBinChunk {
+		if rawBuffers.Len() == 0 {
+			return .Err(GltfError.New(.InvalidFormat, "glb: BIN chunk present but buffers[0] is missing"))
+		}
+		match rawBuffers[0].uri {
+			.Some(_) => return .Err(GltfError.New(.InvalidFormat, "glb: buffers[0] must not declare uri when a BIN chunk is present"))
+			.None => {}
+		}
+	}
+	let out = List[BufferData].WithCapacity(rawBuffers.Len())
+	var i: I64 = 0
+	for i < rawBuffers.Len() {
+		let b = rawBuffers[i]
+		let ctx = "buffers[" + I64ToString(i) + "]"
+		if b.byteLength < 0 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ".byteLength must be non-negative"))
+		}
+		var loaded: List[U8] = []
+		match b.uri {
+			.Some(uri) => {
+				loaded = try ResolveUriResource(uri, loader, hasLoader, ctx)
+			}
+			.None => {
+				if isGlb && i == 0 {
+					match glbBin {
+						.Some(bytes) => {
+							loaded = bytes
+						}
+						.None => return .Err(GltfError.New(.InvalidFormat, "glb: buffers[0] has no uri and no BIN chunk is present"))
+					}
+				} else {
+					return .Err(GltfError.New(.InvalidFormat, ctx + " has no uri and is not backed by a GLB BIN chunk"))
+				}
+			}
+		}
+		try budget.ChargeResourceBytes(loaded.Len(), ctx)
+		if loaded.Len() < b.byteLength {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": loaded data is shorter than declared byteLength"))
+		}
+		out.Push(BufferData{ bytes: loaded; length: b.byteLength })
+		i += 1
+	}
+	.Ok(out)
+}
+
+fun CopyBufferRange(data: List[U8], start: I64, length: I64) -> List[U8] {
+	let out = List[U8].WithCapacity(length)
+	var i: I64 = 0
+	for i < length {
+		out.Push(data[start + i])
+		i += 1
+	}
+	out
+}
+
+fun ResolveImages(rawImages: List[RawImage], rawViews: List[RawBufferView], buffers: List[BufferData], loader: (String) -> ?List[U8], hasLoader: Bool, var budget: Budget) -> List[GltfImage] ! GltfError {
+	let out = List[GltfImage].WithCapacity(rawImages.Len())
+	var i: I64 = 0
+	for i < rawImages.Len() {
+		let img = rawImages[i]
+		let ctx = "images[" + I64ToString(i) + "]"
+		var hasUri = false
+		if let .Some(_) = img.uri {
+			hasUri = true
+		}
+		var hasView = false
+		if let .Some(_) = img.bufferView {
+			hasView = true
+		}
+		if hasUri && hasView {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": image must not have both uri and bufferView"))
+		}
+		if !hasUri && !hasView {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": image requires uri or bufferView"))
+		}
+		var bytes: List[U8] = []
+		var uriText = ""
+		var mimeType = img.mimeType
+		if let .Some(vi) = img.bufferView {
+			if vi < 0 || vi >= rawViews.Len() {
+				return .Err(GltfError.New(.OutOfBounds, ctx + ": bufferView index out of range"))
+			}
+			let view = rawViews[vi]
+			if view.buffer < 0 || view.buffer >= buffers.Len() {
+				return .Err(GltfError.New(.OutOfBounds, ctx + ": buffer index out of range"))
+			}
+			try budget.ChargeResourceBytes(view.byteLength, ctx)
+			bytes = CopyBufferRange(buffers[view.buffer].bytes, view.byteOffset, view.byteLength)
+		} else if let .Some(uri) = img.uri {
+			uriText = uri
+			bytes = try ResolveUriResource(uri, loader, hasLoader, ctx)
+			try budget.ChargeResourceBytes(bytes.Len(), ctx)
+			if mimeType.Len() == 0 {
+				mimeType = DataUriMimeType(uri)
+			}
+		}
+		out.Push(GltfImage{
+			name: img.name
+			mimeType: mimeType
+			uri: uriText
+			bytes: bytes
+		})
+		i += 1
+	}
+	.Ok(out)
+}
+
+// --- Textures and materials ---
+
+fun BuildTextures(rawTextures: List[RawTexture], imageCount: I64, samplerCount: I64) -> List[GltfTexture] ! GltfError {
+	let out = List[GltfTexture].WithCapacity(rawTextures.Len())
+	var i: I64 = 0
+	for i < rawTextures.Len() {
+		let t = rawTextures[i]
+		let ctx = "textures[" + I64ToString(i) + "]"
+		match t.source {
+			.Some(s) => {
+				if s < 0 || s >= imageCount {
+					return .Err(GltfError.New(.OutOfBounds, ctx + ": source image index out of range"))
+				}
+			}
+			.None => {}
+		}
+		match t.sampler {
+			.Some(s) => {
+				if s < 0 || s >= samplerCount {
+					return .Err(GltfError.New(.OutOfBounds, ctx + ": sampler index out of range"))
+				}
+			}
+			.None => {}
+		}
+		out.Push(GltfTexture{ name: t.name; source: t.source; sampler: t.sampler })
+		i += 1
+	}
+	.Ok(out)
+}
+
+fun BuildMaterials(rawMaterials: List[RawMaterial], textureCount: I64) -> List[GltfMaterial] ! GltfError {
+	let out = List[GltfMaterial].WithCapacity(rawMaterials.Len())
+	var i: I64 = 0
+	for i < rawMaterials.Len() {
+		let m = rawMaterials[i]
+		let ctx = "materials[" + I64ToString(i) + "]"
+		if m.baseColorFactor.Len() != 4 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": baseColorFactor must have 4 components"))
+		}
+		match m.baseColorTexture {
+			.Some(t) => {
+				if t < 0 || t >= textureCount {
+					return .Err(GltfError.New(.OutOfBounds, ctx + ": baseColorTexture index out of range"))
+				}
+			}
+			.None => {}
+		}
+		match m.normalTexture {
+			.Some(t) => {
+				if t < 0 || t >= textureCount {
+					return .Err(GltfError.New(.OutOfBounds, ctx + ": normalTexture index out of range"))
+				}
+			}
+			.None => {}
+		}
+		out.Push(GltfMaterial{
+			name: m.name
+			baseColorFactor: m.baseColorFactor
+			metallicFactor: m.metallicFactor
+			roughnessFactor: m.roughnessFactor
+			baseColorTexture: m.baseColorTexture
+			normalTexture: m.normalTexture
+			doubleSided: m.doubleSided
+		})
+		i += 1
+	}
+	.Ok(out)
+}
+
+// --- Mesh and accessor decoding ---
+
+fun ValidateAttributeSemantic(semantic: String, layout: AccessorLayout, ctx: String) -> Unit ! GltfError {
+	if semantic == "POSITION" {
+		if layout.componentType != COMPONENT_FLOAT || layout.components != 3 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": POSITION must be FLOAT VEC3"))
+		}
+		return .Ok(.())
+	}
+	if semantic == "NORMAL" {
+		if layout.componentType != COMPONENT_FLOAT || layout.components != 3 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": NORMAL must be FLOAT VEC3"))
+		}
+		return .Ok(.())
+	}
+	if semantic == "TANGENT" {
+		if layout.componentType != COMPONENT_FLOAT || layout.components != 4 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": TANGENT must be FLOAT VEC4"))
+		}
+		return .Ok(.())
+	}
+	if semantic.StartsWith("TEXCOORD_") {
+		if layout.components != 2 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be VEC2"))
+		}
+		if layout.componentType == COMPONENT_FLOAT { return .Ok(.()) }
+		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) && layout.normalized {
+			return .Ok(.())
+		}
+		return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be FLOAT or normalized unsigned integer VEC2"))
+	}
+	if semantic.StartsWith("COLOR_") {
+		if layout.components != 3 && layout.components != 4 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be VEC3 or VEC4"))
+		}
+		if layout.componentType == COMPONENT_FLOAT { return .Ok(.()) }
+		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) && layout.normalized {
+			return .Ok(.())
+		}
+		return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " has invalid component type"))
+	}
+	if semantic.StartsWith("WEIGHTS_") {
+		if layout.components != 4 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be VEC4"))
+		}
+		if layout.componentType == COMPONENT_FLOAT { return .Ok(.()) }
+		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) && layout.normalized {
+			return .Ok(.())
+		}
+		return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " has invalid component type"))
+	}
+	if semantic.StartsWith("JOINTS_") {
+		if layout.components != 4 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be VEC4"))
+		}
+		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) && !layout.normalized {
+			return .Ok(.())
+		}
+		return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be unnormalized UNSIGNED_BYTE/UNSIGNED_SHORT VEC4"))
+	}
+	.Ok(.())
+}
+
+fun BuildMeshes(rawMeshes: List[RawMesh], rawAccessors: List[RawAccessor], rawViews: List[RawBufferView], buffers: List[BufferData], materialCount: I64, var budget: Budget) -> List[GltfMesh] ! GltfError {
+	let layouts = try ValidateAllAccessors(rawAccessors, rawViews, buffers)
+	let outMeshes = List[GltfMesh].WithCapacity(rawMeshes.Len())
+	var mi: I64 = 0
+	for mi < rawMeshes.Len() {
+		let rawMesh = rawMeshes[mi]
+		let meshCtx = "meshes[" + I64ToString(mi) + "]"
+		let outPrims = List[GltfPrimitive].WithCapacity(rawMesh.primitives.Len())
+		var pi: I64 = 0
+		for pi < rawMesh.primitives.Len() {
+			let prim = rawMesh.primitives[pi]
+			let ctx = meshCtx + ".primitives[" + I64ToString(pi) + "]"
+			if prim.mode < MODE_POINTS || prim.mode > MODE_TRIANGLE_FAN {
+				return .Err(GltfError.New(.Unsupported, ctx + ": unsupported primitive mode " + I64ToString(prim.mode)))
+			}
+			match prim.material {
+				.Some(mat) => {
+					if mat < 0 || mat >= materialCount {
+						return .Err(GltfError.New(.OutOfBounds, ctx + ": material index out of range"))
+					}
+				}
+				.None => {}
+			}
+			if prim.attributes.Len() == 0 {
+				return .Err(GltfError.New(.InvalidFormat, ctx + ": attributes must not be empty"))
+			}
+			var posAccessor: I64 = -1
+			var ai: I64 = 0
+			for ai < prim.attributes.Len() {
+				let a = prim.attributes[ai]
+				if a.accessor < 0 || a.accessor >= layouts.Len() {
+					return .Err(GltfError.New(.OutOfBounds, ctx + ": attribute " + a.semantic + " accessor index out of range"))
+				}
+				if a.semantic == "POSITION" {
+					posAccessor = a.accessor
+				}
+				ai += 1
+			}
+			if posAccessor < 0 {
+				return .Err(GltfError.New(.InvalidFormat, ctx + ": POSITION attribute is required"))
+			}
+			let posLayout = layouts[posAccessor]
+			try ValidateAttributeSemantic("POSITION", posLayout, ctx)
+			let vertexCount = posLayout.count
+			if vertexCount <= 0 {
+				return .Err(GltfError.New(.InvalidFormat, ctx + ": POSITION accessor count must be > 0"))
+			}
+			if vertexCount > MAX_U32_AS_I64 {
+				return .Err(GltfError.New(.LimitExceeded, ctx + ": vertex count exceeds U32 index range"))
+			}
+			ai = 0
+			for ai < prim.attributes.Len() {
+				let a = prim.attributes[ai]
+				let l = layouts[a.accessor]
+				if l.count != vertexCount {
+					return .Err(GltfError.New(.InvalidFormat, ctx + ": attribute " + a.semantic + " count does not match POSITION count"))
+				}
+				try ValidateAttributeSemantic(a.semantic, l, ctx + ".attributes." + a.semantic)
+				ai += 1
+			}
+			try budget.ChargeVertices(vertexCount)
+			let attrsOut = List[GltfAttribute].WithCapacity(prim.attributes.Len())
+			var positions: List[F32] = []
+			var normals: List[F32] = []
+			var texCoords: List[F32] = []
+			ai = 0
+			for ai < prim.attributes.Len() {
+				let a = prim.attributes[ai]
+				let l = layouts[a.accessor]
+				let values = try DecodeAccessorFloat(l, buffers, ctx + ".attributes." + a.semantic)
+				if a.semantic == "POSITION" {
+					positions = values
+				} else if a.semantic == "NORMAL" {
+					normals = values
+				} else if a.semantic == "TEXCOORD_0" {
+					texCoords = values
+				}
+				attrsOut.Push(GltfAttribute{ semantic: a.semantic; componentCount: l.components; values: values })
+				ai += 1
+			}
+			var indices: List[U32] = []
+			var indexed = false
+			match prim.indices {
+				.Some(idxAcc) => {
+					if idxAcc < 0 || idxAcc >= layouts.Len() {
+						return .Err(GltfError.New(.OutOfBounds, ctx + ": indices accessor index out of range"))
+					}
+					let il = layouts[idxAcc]
+					if il.components != 1 {
+						return .Err(GltfError.New(.InvalidFormat, ctx + ": indices accessor must be SCALAR"))
+					}
+					if il.componentType != COMPONENT_UNSIGNED_BYTE && il.componentType != COMPONENT_UNSIGNED_SHORT && il.componentType != COMPONENT_UNSIGNED_INT {
+						return .Err(GltfError.New(.Unsupported, ctx + ": indices componentType must be UNSIGNED_BYTE/UNSIGNED_SHORT/UNSIGNED_INT"))
+					}
+					if il.normalized {
+						return .Err(GltfError.New(.InvalidFormat, ctx + ": indices accessor must not be normalized"))
+					}
+					if il.count <= 0 {
+						return .Err(GltfError.New(.InvalidFormat, ctx + ": indices accessor count must be > 0"))
+					}
+					try budget.ChargeIndices(il.count)
+					indices = try DecodeAccessorIndices(il, buffers, vertexCount)
+					indexed = true
+				}
+				.None => {
+					try budget.ChargeIndices(vertexCount)
+					let generated = List[U32].WithCapacity(vertexCount)
+					var z: I64 = 0
+					for z < vertexCount {
+						generated.Push(z as U32)
+						z += 1
+					}
+					indices = generated
+					indexed = false
+				}
+			}
+			outPrims.Push(GltfPrimitive{
+				attributes: attrsOut
+				positions: positions
+				normals: normals
+				texCoords: texCoords
+				indices: indices
+				vertexCount: vertexCount
+				indexed: indexed
+				mode: prim.mode
+				material: prim.material
+			})
+			pi += 1
+		}
+		outMeshes.Push(GltfMesh{ name: rawMesh.name; primitives: outPrims })
+		mi += 1
+	}
+	.Ok(outMeshes)
+}
+
+// --- Node hierarchy, transforms, and scenes ---
+
+fun F32ListToIdentity() -> List[F32] {
+	[1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32]
+}
+
+fun Mat4Multiply(a: List[F32], b: List[F32]) -> List[F32] {
+	let out = List[F32].WithCapacity(16)
+	var col: I64 = 0
+	for col < 4 {
+		var row: I64 = 0
+		for row < 4 {
+			var sum: F64 = 0.0
+			var k: I64 = 0
+			for k < 4 {
+				sum += a[k * 4 + row] as F64 * b[col * 4 + k] as F64
+				k += 1
+			}
+			out.Push(sum as F32)
+			row += 1
+		}
+		col += 1
+	}
+	out
+}
+
+fun NodeLocalMatrix(raw: RawNode, ctx: String) -> List[F32] ! GltfError {
+	var hasTrs = false
+	if let .Some(_) = raw.translation {
+		hasTrs = true
+	}
+	if let .Some(_) = raw.rotation {
+		hasTrs = true
+	}
+	if let .Some(_) = raw.scale {
+		hasTrs = true
+	}
+	if let .Some(m) = raw.matrix {
+		if hasTrs {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": node must not specify both matrix and TRS"))
+		}
+		return .Ok(m)
+	}
+	let t: List[F32] = match raw.translation {
+		.Some(v) => v
+		.None => [0.0 as F32, 0.0 as F32, 0.0 as F32]
+	}
+	let r: List[F32] = match raw.rotation {
+		.Some(v) => v
+		.None => [0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32]
+	}
+	let s: List[F32] = match raw.scale {
+		.Some(v) => v
+		.None => [1.0 as F32, 1.0 as F32, 1.0 as F32]
+	}
+	let qx = r[0] as F64
+	let qy = r[1] as F64
+	let qz = r[2] as F64
+	let qw = r[3] as F64
+	let qlen = math.Sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+	if !(qlen > 1e-12) {
+		return .Err(GltfError.New(.InvalidFormat, ctx + ": rotation quaternion has zero length"))
+	}
+	let nx = qx / qlen
+	let ny = qy / qlen
+	let nz = qz / qlen
+	let nw = qw / qlen
+	let xx = nx * nx
+	let yy = ny * ny
+	let zz = nz * nz
+	let xy = nx * ny
+	let xz = nx * nz
+	let yz = ny * nz
+	let wx = nw * nx
+	let wy = nw * ny
+	let wz = nw * nz
+	let sx = s[0] as F64
+	let sy = s[1] as F64
+	let sz = s[2] as F64
+	let out: List[F32] = [((1.0 - 2.0 * (yy + zz)) * sx) as F32, (2.0 * (xy + wz) * sx) as F32, (2.0 * (xz - wy) * sx) as F32, 0.0 as F32, (2.0 * (xy - wz) * sy) as F32, ((1.0 - 2.0 * (xx + zz)) * sy) as F32, (2.0 * (yz + wx) * sy) as F32, 0.0 as F32, (2.0 * (xz + wy) * sz) as F32, (2.0 * (yz - wx) * sz) as F32, ((1.0 - 2.0 * (xx + yy)) * sz) as F32, 0.0 as F32, t[0], t[1], t[2], 1.0 as F32]
+	.Ok(out)
+}
+
+struct BuiltHierarchy {
+	nodes: List[GltfNode]
+	scenes: List[GltfScene]
+	defaultScene: I64
+}
+
+fun BuildHierarchy(rawNodes: List[RawNode], rawScenes: List[RawScene], rawDefaultScene: ?I64, meshCount: I64, limits: Limits) -> BuiltHierarchy ! GltfError {
+	let n = rawNodes.Len()
+	if n > limits.maxNodes {
+		return .Err(GltfError.New(.LimitExceeded, "nodes exceed maxNodes limit of " + I64ToString(limits.maxNodes)))
+	}
+	var i: I64 = 0
+	for i < n {
+		match rawNodes[i].mesh {
+			.Some(m) => {
+				if m < 0 || m >= meshCount {
+					return .Err(GltfError.New(.OutOfBounds, "nodes[" + I64ToString(i) + "]: mesh index out of range"))
+				}
+			}
+			.None => {}
+		}
+		i += 1
+	}
+	let parent = List[I64].WithCapacity(n)
+	i = 0
+	for i < n {
+		parent.Push(-1)
+		i += 1
+	}
+	i = 0
+	for i < n {
+		let children = rawNodes[i].children
+		var ci: I64 = 0
+		for ci < children.Len() {
+			let c = children[ci]
+			if c < 0 || c >= n {
+				return .Err(GltfError.New(.OutOfBounds, "nodes[" + I64ToString(i) + "]: child index out of range"))
+			}
+			if c == i {
+				return .Err(GltfError.New(.InvalidFormat, "nodes[" + I64ToString(i) + "]: node references itself"))
+			}
+			if parent[c] != -1 {
+				return .Err(GltfError.New(.InvalidFormat, "nodes[" + I64ToString(i) + "]: node has multiple parents"))
+			}
+			parent.Set(c, i)
+			ci += 1
+		}
+		i += 1
+	}
+	let localMats = List[List[F32]].WithCapacity(n)
+	i = 0
+	for i < n {
+		localMats.Push(try NodeLocalMatrix(rawNodes[i], "nodes[" + I64ToString(i) + "]"))
+		i += 1
+	}
+	let depths = List[I64].WithCapacity(n)
+	let worlds = List[List[F32]].WithCapacity(n)
+	i = 0
+	for i < n {
+		depths.Push(0)
+		worlds.Push([])
+		i += 1
+	}
+	let queue = List[I64].WithCapacity(n)
+	i = 0
+	for i < n {
+		if parent[i] < 0 {
+			depths.Set(i, 1)
+			worlds.Set(i, localMats[i])
+			queue.Push(i)
+		}
+		i += 1
+	}
+	var head: I64 = 0
+	var processed: I64 = 0
+	for head < queue.Len() {
+		let u = queue[head]
+		head += 1
+		processed += 1
+		let children = rawNodes[u].children
+		var ci: I64 = 0
+		for ci < children.Len() {
+			let c = children[ci]
+			if depths[u] >= limits.maxDepth {
+				return .Err(GltfError.New(.LimitExceeded, "node hierarchy depth exceeds maxDepth limit of " + I64ToString(limits.maxDepth)))
+			}
+			depths.Set(c, depths[u] + 1)
+			worlds.Set(c, Mat4Multiply(worlds[u], localMats[c]))
+			queue.Push(c)
+			ci += 1
+		}
+	}
+	if processed != n {
+		return .Err(GltfError.New(.InvalidFormat, "node hierarchy contains a cycle"))
+	}
+	let outNodes = List[GltfNode].WithCapacity(n)
+	i = 0
+	for i < n {
+		outNodes.Push(GltfNode{
+			name: rawNodes[i].name
+			mesh: rawNodes[i].mesh
+			children: rawNodes[i].children
+			localMatrix: localMats[i]
+			worldMatrix: worlds[i]
+		})
+		i += 1
+	}
+	let outScenes = List[GltfScene].WithCapacity(rawScenes.Len())
+	var si: I64 = 0
+	for si < rawScenes.Len() {
+		let rs = rawScenes[si]
+		let seenRoots = List[Bool].WithCapacity(n)
+		i = 0
+		for i < n {
+			seenRoots.Push(false)
+			i += 1
+		}
+		let roots = List[I64].WithCapacity(rs.nodes.Len())
+		var ri: I64 = 0
+		for ri < rs.nodes.Len() {
+			let r = rs.nodes[ri]
+			if r < 0 || r >= n {
+				return .Err(GltfError.New(.OutOfBounds, "scenes[" + I64ToString(si) + "]: root node index out of range"))
+			}
+			if parent[r] >= 0 {
+				return .Err(GltfError.New(.InvalidFormat, "scenes[" + I64ToString(si) + "]: scene root node has a parent"))
+			}
+			if seenRoots[r] {
+				return .Err(GltfError.New(.InvalidFormat, "scenes[" + I64ToString(si) + "]: duplicate scene root node"))
+			}
+			seenRoots.Set(r, true)
+			roots.Push(r)
+			ri += 1
+		}
+		outScenes.Push(GltfScene{ name: rs.name; roots: roots })
+		si += 1
+	}
+	var defaultScene: I64 = -1
+	match rawDefaultScene {
+		.Some(idx) => {
+			if idx < 0 || idx >= outScenes.Len() {
+				return .Err(GltfError.New(.OutOfBounds, "scene index out of range"))
+			}
+			defaultScene = idx
+		}
+		.None => {
+			if outScenes.Len() > 0 {
+				defaultScene = 0
+			}
+		}
+	}
+	.Ok(BuiltHierarchy{ nodes: outNodes; scenes: outScenes; defaultScene: defaultScene })
+}

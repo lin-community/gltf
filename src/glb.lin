@@ -1,0 +1,97 @@
+//! Binary glTF (GLB) container parser with strict header, chunk, alignment,
+//! ordering, duplicate-chunk, and bounds validation.
+
+const GLB_MAGIC: U32 = 0x46546C67 as U32
+const GLB_VERSION_2: U32 = 2 as U32
+const GLB_CHUNK_JSON: U32 = 0x4E4F534A as U32
+const GLB_CHUNK_BIN: U32 = 0x004E4942 as U32
+const GLB_HEADER_SIZE: I64 = 12
+const GLB_CHUNK_HEADER_SIZE: I64 = 8
+
+/// Parsed GLB container payloads (JSON bytes and optional BIN chunk bytes).
+struct GlbContainer {
+	json: List[U8]
+	hasBin: Bool
+	bin: List[U8]
+}
+
+fun GlbParseErr(msg: String) -> GltfError {
+	GltfError.New(.Parse, "glb: " + msg)
+}
+
+fun GlbReadU32LE(data: List[U8], off: I64) -> U32 {
+	let b0 = data[off] as U32
+	let b1 = data[off + 1] as U32
+	let b2 = data[off + 2] as U32
+	let b3 = data[off + 3] as U32
+	b0 | b1 << 8 | b2 << 16 | b3 << 24
+}
+
+fun GlbCopyRange(data: List[U8], start: I64, length: I64) -> List[U8] {
+	let out = List[U8].WithCapacity(length)
+	var i: I64 = 0
+	for i < length {
+		out.Push(data[start + i])
+		i += 1
+	}
+	out
+}
+
+/// Parses and validates a GLB container. Does not inspect JSON contents.
+fun ParseGlb(data: List[U8]) -> GlbContainer ! GltfError {
+	let totalBytes = data.Len()
+	if totalBytes < GLB_HEADER_SIZE { return .Err(GlbParseErr("truncated header")) }
+	let magic = GlbReadU32LE(data, 0)
+	if magic != GLB_MAGIC {
+		return .Err(GlbParseErr("invalid magic (expected glTF)"))
+	}
+	let version = GlbReadU32LE(data, 4)
+	if version != GLB_VERSION_2 {
+		return .Err(GltfError.New(.Unsupported, "glb: unsupported container version " + I64ToString(version as I64) + " (expected 2)"))
+	}
+	let declaredU32 = GlbReadU32LE(data, 8)
+	let declaredLen = declaredU32 as I64
+	if declaredLen != totalBytes {
+		return .Err(GlbParseErr("declared total length " + I64ToString(declaredLen) + " does not match input byte length " + I64ToString(totalBytes)))
+	}
+	var pos: I64 = GLB_HEADER_SIZE
+	var seenJson = false
+	var seenBin = false
+	var jsonBytes: List[U8] = []
+	var binBytes: List[U8] = []
+	for pos < totalBytes {
+		let remaining = totalBytes - pos
+		if remaining < GLB_CHUNK_HEADER_SIZE {
+			return .Err(GlbParseErr("truncated chunk header"))
+		}
+		let chunkLenU32 = GlbReadU32LE(data, pos)
+		let chunkType = GlbReadU32LE(data, pos + 4)
+		let chunkLen = chunkLenU32 as I64
+		if chunkLen % 4 != 0 {
+			return .Err(GlbParseErr("chunk length is not a multiple of 4"))
+		}
+		if chunkLen > remaining - GLB_CHUNK_HEADER_SIZE {
+			return .Err(GlbParseErr("chunk payload exceeds container bounds"))
+		}
+		let payloadStart = pos + GLB_CHUNK_HEADER_SIZE
+		if chunkType == GLB_CHUNK_JSON {
+			if seenJson { return .Err(GlbParseErr("duplicate JSON chunk")) }
+			if seenBin { return .Err(GlbParseErr("JSON chunk must precede BIN chunk")) }
+			if pos != GLB_HEADER_SIZE {
+				return .Err(GlbParseErr("first chunk must be JSON"))
+			}
+			jsonBytes = GlbCopyRange(data, payloadStart, chunkLen)
+			seenJson = true
+		} else if chunkType == GLB_CHUNK_BIN {
+			if !seenJson { return .Err(GlbParseErr("BIN chunk must follow JSON chunk")) }
+			if seenBin { return .Err(GlbParseErr("duplicate BIN chunk")) }
+			binBytes = GlbCopyRange(data, payloadStart, chunkLen)
+			seenBin = true
+		} else {
+			// Unknown chunk types are ignored per the GLB specification.
+		}
+		pos = payloadStart + chunkLen
+	}
+	if !seenJson { return .Err(GlbParseErr("missing JSON chunk")) }
+	.Ok(GlbContainer{ json: jsonBytes; hasBin: seenBin; bin: binBytes })
+}

@@ -1,0 +1,936 @@
+//! Strict JSON validation and glTF JSON-to-raw-field extraction.
+//!
+//! This is the ONLY file in the package that imports `std.json` and touches JSON
+//! values. All JSON parsing and field extraction is intentionally isolated here
+//! so a future 0.20.0 strict `std.json` migration is localized to this file.
+
+import std.json
+import std.strings
+
+const MAX_JSON_DEPTH: I64 = 128
+
+// --- Raw intermediate model populated strictly from JSON fields ---
+
+struct RawAttr {
+	semantic: String
+	accessor: I64
+}
+
+struct RawPrimitive {
+	attributes: List[RawAttr]
+	indices: ?I64
+	material: ?I64
+	mode: I64
+}
+
+struct RawMesh {
+	name: String
+	primitives: List[RawPrimitive]
+}
+
+struct RawNode {
+	name: String
+	children: List[I64]
+	mesh: ?I64
+	matrix: ?List[F32]
+	translation: ?List[F32]
+	rotation: ?List[F32]
+	scale: ?List[F32]
+}
+
+struct RawScene {
+	name: String
+	nodes: List[I64]
+}
+
+struct RawAccessor {
+	bufferView: ?I64
+	byteOffset: I64
+	componentType: I64
+	normalized: Bool
+	count: I64
+	accessorType: String
+	sparse: Bool
+}
+
+struct RawBufferView {
+	buffer: I64
+	byteOffset: I64
+	byteLength: I64
+	byteStride: ?I64
+}
+
+struct RawBuffer {
+	uri: ?String
+	byteLength: I64
+}
+
+struct RawMaterial {
+	name: String
+	baseColorFactor: List[F32]
+	metallicFactor: F32
+	roughnessFactor: F32
+	baseColorTexture: ?I64
+	normalTexture: ?I64
+	doubleSided: Bool
+}
+
+struct RawTexture {
+	name: String
+	source: ?I64
+	sampler: ?I64
+}
+
+struct RawImage {
+	name: String
+	uri: ?String
+	bufferView: ?I64
+	mimeType: String
+}
+
+struct RawGltf {
+	scenes: List[RawScene]
+	defaultScene: ?I64
+	nodes: List[RawNode]
+	meshes: List[RawMesh]
+	accessors: List[RawAccessor]
+	bufferViews: List[RawBufferView]
+	buffers: List[RawBuffer]
+	materials: List[RawMaterial]
+	textures: List[RawTexture]
+	images: List[RawImage]
+	requiredExtensions: List[String]
+	samplerCount: I64
+}
+
+// --- Strict RFC 8259 syntax validation (also bounds JSON nesting depth) ---
+
+fun JsonParseErr(msg: String) -> GltfError {
+	GltfError.New(.Parse, "json: " + msg)
+}
+
+fun IsJsonHexDigit(b: U8) -> Bool {
+	b >= b'0' && b <= b'9' || b >= b'a' && b <= b'f' || b >= b'A' && b <= b'F'
+}
+
+fun IsJsonDigit(b: U8) -> Bool {
+	b >= b'0' && b <= b'9'
+}
+
+struct JsonValidator {
+	src: String
+	pos: I64
+}
+
+def JsonValidator {
+	fun SkipWS(var self) {
+		for self.pos < self.src.Len() {
+			let b = self.src.ByteAt(self.pos)
+			if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
+				self.pos += 1
+			} else {
+				break
+			}
+		}
+	}
+
+	fun ParseString(var self) -> Unit ! GltfError {
+		if self.pos >= self.src.Len() || self.src.ByteAt(self.pos) != b'"' {
+			return .Err(JsonParseErr("expected string"))
+		}
+		self.pos += 1
+		for self.pos < self.src.Len() {
+			let b = self.src.ByteAt(self.pos)
+			if b == b'"' {
+				self.pos += 1
+				return .Ok(.())
+			}
+			if b < 0x20 as U8 {
+				return .Err(JsonParseErr("unescaped control character in string"))
+			}
+			if b == b'\\' {
+				self.pos += 1
+				if self.pos >= self.src.Len() {
+					return .Err(JsonParseErr("truncated escape sequence"))
+				}
+				let esc = self.src.ByteAt(self.pos)
+				if esc == b'"' || esc == b'\\' || esc == b'/' || esc == b'b' || esc == b'f' || esc == b'n' || esc == b'r' || esc == b't' {
+					self.pos += 1
+				} else if esc == b'u' {
+					if self.pos + 4 >= self.src.Len() {
+						return .Err(JsonParseErr("truncated unicode escape"))
+					}
+					var k: I64 = 1
+					for k <= 4 {
+						if !IsJsonHexDigit(self.src.ByteAt(self.pos + k)) {
+							return .Err(JsonParseErr("invalid unicode escape"))
+						}
+						k += 1
+					}
+					self.pos += 5
+				} else {
+					return .Err(JsonParseErr("invalid escape sequence"))
+				}
+			} else {
+				self.pos += 1
+			}
+		}
+		.Err(JsonParseErr("unterminated string"))
+	}
+
+	fun ParseNumber(var self) -> Unit ! GltfError {
+		if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'-' {
+			self.pos += 1
+		}
+		if self.pos >= self.src.Len() { return .Err(JsonParseErr("truncated number")) }
+		let first = self.src.ByteAt(self.pos)
+		if first == b'0' {
+			self.pos += 1
+		} else if first >= b'1' && first <= b'9' {
+			self.pos += 1
+			for self.pos < self.src.Len() && IsJsonDigit(self.src.ByteAt(self.pos)) {
+				self.pos += 1
+			}
+		} else {
+			return .Err(JsonParseErr("invalid number"))
+		}
+		if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'.' {
+			self.pos += 1
+			if self.pos >= self.src.Len() || !IsJsonDigit(self.src.ByteAt(self.pos)) {
+				return .Err(JsonParseErr("invalid fractional number"))
+			}
+			for self.pos < self.src.Len() && IsJsonDigit(self.src.ByteAt(self.pos)) {
+				self.pos += 1
+			}
+		}
+		if self.pos < self.src.Len() && (self.src.ByteAt(self.pos) == b'e' || self.src.ByteAt(self.pos) == b'E') {
+			self.pos += 1
+			if self.pos < self.src.Len() && (self.src.ByteAt(self.pos) == b'+' || self.src.ByteAt(self.pos) == b'-') {
+				self.pos += 1
+			}
+			if self.pos >= self.src.Len() || !IsJsonDigit(self.src.ByteAt(self.pos)) {
+				return .Err(JsonParseErr("invalid exponent"))
+			}
+			for self.pos < self.src.Len() && IsJsonDigit(self.src.ByteAt(self.pos)) {
+				self.pos += 1
+			}
+		}
+		.Ok(.())
+	}
+
+	fun ParseLiteral(var self, lit: String) -> Unit ! GltfError {
+		let n = lit.Len()
+		if self.pos + n > self.src.Len() {
+			return .Err(JsonParseErr("truncated literal"))
+		}
+		if self.src.Slice(self.pos, self.pos + n) != lit {
+			return .Err(JsonParseErr("invalid literal"))
+		}
+		self.pos += n
+		.Ok(.())
+	}
+
+	fun ValidateValue(var self, depth: I64) -> Unit ! GltfError {
+		if depth > MAX_JSON_DEPTH {
+			return .Err(GltfError.New(.LimitExceeded, "json: nesting exceeds depth limit of " + I64ToString(MAX_JSON_DEPTH)))
+		}
+		if self.pos >= self.src.Len() {
+			return .Err(JsonParseErr("unexpected end of input"))
+		}
+		let b = self.src.ByteAt(self.pos)
+		if b == b'{' {
+			self.pos += 1
+			self.SkipWS()
+			if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'}' {
+				self.pos += 1
+				return .Ok(.())
+			}
+			for true {
+				self.SkipWS()
+				try self.ParseString()
+				self.SkipWS()
+				if self.pos >= self.src.Len() || self.src.ByteAt(self.pos) != b':' {
+					return .Err(JsonParseErr("expected ':' after object key"))
+				}
+				self.pos += 1
+				try self.ValidateValue(depth + 1)
+				self.SkipWS()
+				if self.pos >= self.src.Len() {
+					return .Err(JsonParseErr("unterminated object"))
+				}
+				let sep = self.src.ByteAt(self.pos)
+				if sep == b',' {
+					self.pos += 1
+					continue
+				}
+				if sep == b'}' {
+					self.pos += 1
+					return .Ok(.())
+				}
+				return .Err(JsonParseErr("expected ',' or '}' in object"))
+			}
+			return .Ok(.())
+		}
+		if b == b'[' {
+			self.pos += 1
+			self.SkipWS()
+			if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b']' {
+				self.pos += 1
+				return .Ok(.())
+			}
+			for true {
+				try self.ValidateValue(depth + 1)
+				self.SkipWS()
+				if self.pos >= self.src.Len() {
+					return .Err(JsonParseErr("unterminated array"))
+				}
+				let sep = self.src.ByteAt(self.pos)
+				if sep == b',' {
+					self.pos += 1
+					continue
+				}
+				if sep == b']' {
+					self.pos += 1
+					return .Ok(.())
+				}
+				return .Err(JsonParseErr("expected ',' or ']' in array"))
+			}
+			return .Ok(.())
+		}
+		if b == b'"' {
+			try self.ParseString()
+			return .Ok(.())
+		}
+		if b == b't' { return self.ParseLiteral("true") }
+		if b == b'f' { return self.ParseLiteral("false") }
+		if b == b'n' { return self.ParseLiteral("null") }
+		if b == b'-' || IsJsonDigit(b) { return self.ParseNumber() }
+		.Err(JsonParseErr("unexpected character"))
+	}
+}
+
+fun ValidateJsonText(text: String) -> Unit ! GltfError {
+	if !text.IsValidUtf8() { return .Err(JsonParseErr("input is not valid UTF-8")) }
+	var v = JsonValidator{ src: text; pos: 0 }
+	v.SkipWS()
+	if v.pos >= text.Len() { return .Err(JsonParseErr("empty input")) }
+	try v.ValidateValue(1)
+	v.SkipWS()
+	if v.pos != text.Len() {
+		return .Err(JsonParseErr("trailing data after JSON value"))
+	}
+	.Ok(.())
+}
+
+// --- Field access helpers over std.json values ---
+
+fun GetField(obj: ^json.JsonValue, key: String) -> ?^json.JsonValue {
+	let v = obj.Get(key)
+	match *v {
+		.Null => .None
+		_ => .Some(v)
+	}
+}
+
+fun ExpectObject(v: ^json.JsonValue, ctx: String) -> List[json.JsonEntry] ! GltfError {
+	match *v {
+		.Obj(entries) => .Ok(entries)
+		_ => .Err(GltfError.New(.InvalidFormat, ctx + " must be a JSON object"))
+	}
+}
+
+fun ExpectArray(v: ^json.JsonValue, ctx: String) -> List[^json.JsonValue] ! GltfError {
+	match *v {
+		.Arr(items) => .Ok(items)
+		_ => .Err(GltfError.New(.InvalidFormat, ctx + " must be a JSON array"))
+	}
+}
+
+fun GetIntField(obj: ^json.JsonValue, key: String, ctx: String) -> ?I64 ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => match *v {
+			.Int(n) => .Ok(.Some(n))
+			_ => .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must be an integer"))
+		}
+	}
+}
+
+fun GetRequiredInt(obj: ^json.JsonValue, key: String, ctx: String) -> I64 ! GltfError {
+	let opt = try GetIntField(obj, key, ctx)
+	match opt {
+		.Some(n) => .Ok(n)
+		.None => .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " is required"))
+	}
+}
+
+fun GetStringField(obj: ^json.JsonValue, key: String, ctx: String) -> ?String ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => match *v {
+			.Str(s) => .Ok(.Some(s))
+			_ => .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must be a string"))
+		}
+	}
+}
+
+fun GetRequiredString(obj: ^json.JsonValue, key: String, ctx: String) -> String ! GltfError {
+	let opt = try GetStringField(obj, key, ctx)
+	match opt {
+		.Some(s) => .Ok(s)
+		.None => .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " is required"))
+	}
+}
+
+fun GetBoolField(obj: ^json.JsonValue, key: String, ctx: String) -> ?Bool ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => match *v {
+			.Bool(b) => .Ok(.Some(b))
+			_ => .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must be a boolean"))
+		}
+	}
+}
+
+fun JsonNumberToF32(v: ^json.JsonValue, ctx: String) -> F32 ! GltfError {
+	match *v {
+		.Int(n) => .Ok(n as F32)
+		.Float(f) => {
+			if !(f == f && f <= 3.4028234663852886e38 && f >= -3.4028234663852886e38) {
+				return .Err(GltfError.New(.InvalidFormat, ctx + " must be a finite 32-bit float"))
+			}
+			.Ok(f as F32)
+		}
+		_ => .Err(GltfError.New(.InvalidFormat, ctx + " must be a number"))
+	}
+}
+
+fun GetF32Field(obj: ^json.JsonValue, key: String, ctx: String) -> ?F32 ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => {
+			let f = try JsonNumberToF32(v, ctx + "." + key)
+			.Ok(.Some(f))
+		}
+	}
+}
+
+fun GetIntArrayField(obj: ^json.JsonValue, key: String, ctx: String) -> ?List[I64] ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => {
+			let arr = try ExpectArray(v, ctx + "." + key)
+			let out: List[I64] = List[I64].WithCapacity(arr.Len())
+			var i: I64 = 0
+			for i < arr.Len() {
+				match *arr[i] {
+					.Int(n) => out.Push(n)
+					_ => return .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must contain only integers"))
+				}
+				i += 1
+			}
+			.Ok(.Some(out))
+		}
+	}
+}
+
+fun GetF32ArrayField(obj: ^json.JsonValue, key: String, ctx: String, expectedLen: I64) -> ?List[F32] ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => {
+			let arr = try ExpectArray(v, ctx + "." + key)
+			if expectedLen > 0 && arr.Len() != expectedLen {
+				return .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must have exactly " + I64ToString(expectedLen) + " elements"))
+			}
+			let out: List[F32] = List[F32].WithCapacity(arr.Len())
+			var i: I64 = 0
+			for i < arr.Len() {
+				let f = try JsonNumberToF32(arr[i], ctx + "." + key)
+				out.Push(f)
+				i += 1
+			}
+			.Ok(.Some(out))
+		}
+	}
+}
+
+fun GetStringArrayField(obj: ^json.JsonValue, key: String, ctx: String) -> ?List[String] ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => {
+			let arr = try ExpectArray(v, ctx + "." + key)
+			let out: List[String] = List[String].WithCapacity(arr.Len())
+			var i: I64 = 0
+			for i < arr.Len() {
+				match *arr[i] {
+					.Str(s) => out.Push(s)
+					_ => return .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must contain only strings"))
+				}
+				i += 1
+			}
+			.Ok(.Some(out))
+		}
+	}
+}
+
+fun ExtractOptionalObject(obj: ^json.JsonValue, key: String, ctx: String) -> ?^json.JsonValue ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => {
+			_ = try ExpectObject(v, ctx + "." + key)
+			.Ok(.Some(v))
+		}
+	}
+}
+
+fun GetTextureInfoIndex(obj: ^json.JsonValue, key: String, ctx: String) -> ?I64 ! GltfError {
+	let tv = try ExtractOptionalObject(obj, key, ctx)
+	match tv {
+		.None => .Ok(.None)
+		.Some(t) => {
+			let idx = try GetRequiredInt(t, "index", ctx + "." + key)
+			.Ok(.Some(idx))
+		}
+	}
+}
+
+// --- Section extractors ---
+
+fun ExtractScenes(root: ^json.JsonValue) -> List[RawScene] ! GltfError {
+	let arrOpt: ?List[^json.JsonValue] = match GetField(root, "scenes") {
+		.None => .None
+		.Some(v) => .Some(try ExpectArray(v, "gltf.scenes"))
+	}
+	let out: List[RawScene] = []
+	match arrOpt {
+		.None => .Ok(out)
+		.Some(arr) => {
+			var i: I64 = 0
+			for i < arr.Len() {
+				let ctx = "gltf.scenes[" + I64ToString(i) + "]"
+				_ = try ExpectObject(arr[i], ctx)
+				let name = match try GetStringField(arr[i], "name", ctx) {
+					.Some(s) => s
+					.None => ""
+				}
+				let nodes = match try GetIntArrayField(arr[i], "nodes", ctx) {
+					.Some(ns) => ns
+					.None => List[I64].New()
+				}
+				out.Push(RawScene{ name: name; nodes: nodes })
+				i += 1
+			}
+			.Ok(out)
+		}
+	}
+}
+
+fun ExtractNodes(root: ^json.JsonValue, limits: Limits) -> List[RawNode] ! GltfError {
+	let arrOpt: ?List[^json.JsonValue] = match GetField(root, "nodes") {
+		.None => .None
+		.Some(v) => .Some(try ExpectArray(v, "gltf.nodes"))
+	}
+	let out: List[RawNode] = []
+	match arrOpt {
+		.None => .Ok(out)
+		.Some(arr) => {
+			if arr.Len() > limits.maxNodes {
+				return .Err(GltfError.New(.LimitExceeded, "gltf.nodes exceeds maxNodes limit of " + I64ToString(limits.maxNodes)))
+			}
+			var i: I64 = 0
+			for i < arr.Len() {
+				let ctx = "gltf.nodes[" + I64ToString(i) + "]"
+				_ = try ExpectObject(arr[i], ctx)
+				let name = match try GetStringField(arr[i], "name", ctx) {
+					.Some(s) => s
+					.None => ""
+				}
+				let children = match try GetIntArrayField(arr[i], "children", ctx) {
+					.Some(ns) => ns
+					.None => List[I64].New()
+				}
+				let mesh = try GetIntField(arr[i], "mesh", ctx)
+				let matrix = try GetF32ArrayField(arr[i], "matrix", ctx, 16)
+				let translation = try GetF32ArrayField(arr[i], "translation", ctx, 3)
+				let rotation = try GetF32ArrayField(arr[i], "rotation", ctx, 4)
+				let scale = try GetF32ArrayField(arr[i], "scale", ctx, 3)
+				out.Push(RawNode{
+					name: name
+					children: children
+					mesh: mesh
+					matrix: matrix
+					translation: translation
+					rotation: rotation
+					scale: scale
+				})
+				i += 1
+			}
+			.Ok(out)
+		}
+	}
+}
+
+fun AttrSemanticExists(attrs: List[RawAttr], semantic: String) -> Bool {
+	var k: I64 = 0
+	for k < attrs.Len() {
+		if attrs[k].semantic == semantic { return true }
+		k += 1
+	}
+	false
+}
+
+fun ExtractPrimitive(v: ^json.JsonValue, ctx: String) -> RawPrimitive ! GltfError {
+	_ = try ExpectObject(v, ctx)
+	let attrV = match GetField(v, "attributes") {
+		.Some(x) => x
+		.None => return .Err(GltfError.New(.InvalidFormat, ctx + ".attributes is required"))
+	}
+	let attrEntries = try ExpectObject(attrV, ctx + ".attributes")
+	let attrs: List[RawAttr] = []
+	var i: I64 = 0
+	for i < attrEntries.Len() {
+		let entry = attrEntries[i]
+		let semantic = entry.key
+		if AttrSemanticExists(attrs, semantic) {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ".attributes has duplicate semantic " + semantic))
+		}
+		let accIdx: I64 = match *entry.val {
+			.Int(n) => n
+			_ => return .Err(GltfError.New(.InvalidFormat, ctx + ".attributes." + semantic + " must be an accessor index integer"))
+		}
+		attrs.Push(RawAttr{ semantic: semantic; accessor: accIdx })
+		i += 1
+	}
+	let indices = try GetIntField(v, "indices", ctx)
+	let material = try GetIntField(v, "material", ctx)
+	let mode = match try GetIntField(v, "mode", ctx) {
+		.Some(m) => m
+		.None => MODE_TRIANGLES
+	}
+	.Ok(RawPrimitive{
+		attributes: attrs
+		indices: indices
+		material: material
+		mode: mode
+	})
+}
+
+fun ExtractMeshes(root: ^json.JsonValue) -> List[RawMesh] ! GltfError {
+	let arrOpt: ?List[^json.JsonValue] = match GetField(root, "meshes") {
+		.None => .None
+		.Some(v) => .Some(try ExpectArray(v, "gltf.meshes"))
+	}
+	let out: List[RawMesh] = []
+	match arrOpt {
+		.None => .Ok(out)
+		.Some(arr) => {
+			var i: I64 = 0
+			for i < arr.Len() {
+				let ctx = "gltf.meshes[" + I64ToString(i) + "]"
+				_ = try ExpectObject(arr[i], ctx)
+				let name = match try GetStringField(arr[i], "name", ctx) {
+					.Some(s) => s
+					.None => ""
+				}
+				let primV = match GetField(arr[i], "primitives") {
+					.Some(x) => x
+					.None => return .Err(GltfError.New(.InvalidFormat, ctx + ".primitives is required"))
+				}
+				let primArr = try ExpectArray(primV, ctx + ".primitives")
+				if primArr.Len() == 0 {
+					return .Err(GltfError.New(.InvalidFormat, ctx + ".primitives must not be empty"))
+				}
+				let prims: List[RawPrimitive] = []
+				var k: I64 = 0
+				for k < primArr.Len() {
+					let pctx = ctx + ".primitives[" + I64ToString(k) + "]"
+					prims.Push(try ExtractPrimitive(primArr[k], pctx))
+					k += 1
+				}
+				out.Push(RawMesh{ name: name; primitives: prims })
+				i += 1
+			}
+			.Ok(out)
+		}
+	}
+}
+
+fun ExtractAccessors(root: ^json.JsonValue) -> List[RawAccessor] ! GltfError {
+	let arrOpt: ?List[^json.JsonValue] = match GetField(root, "accessors") {
+		.None => .None
+		.Some(v) => .Some(try ExpectArray(v, "gltf.accessors"))
+	}
+	let out: List[RawAccessor] = []
+	match arrOpt {
+		.None => .Ok(out)
+		.Some(arr) => {
+			var i: I64 = 0
+			for i < arr.Len() {
+				let ctx = "gltf.accessors[" + I64ToString(i) + "]"
+				_ = try ExpectObject(arr[i], ctx)
+				let bufferView = try GetIntField(arr[i], "bufferView", ctx)
+				let byteOffset = match try GetIntField(arr[i], "byteOffset", ctx) {
+					.Some(n) => n
+					.None => 0
+				}
+				let componentType = try GetRequiredInt(arr[i], "componentType", ctx)
+				let normalized = match try GetBoolField(arr[i], "normalized", ctx) {
+					.Some(b) => b
+					.None => false
+				}
+				let count = try GetRequiredInt(arr[i], "count", ctx)
+				let accessorType = try GetRequiredString(arr[i], "type", ctx)
+				let sparse = match GetField(arr[i], "sparse") {
+					.Some(_) => true
+					.None => false
+				}
+				out.Push(RawAccessor{
+					bufferView: bufferView
+					byteOffset: byteOffset
+					componentType: componentType
+					normalized: normalized
+					count: count
+					accessorType: accessorType
+					sparse: sparse
+				})
+				i += 1
+			}
+			.Ok(out)
+		}
+	}
+}
+
+fun ExtractBufferViews(root: ^json.JsonValue) -> List[RawBufferView] ! GltfError {
+	let arrOpt: ?List[^json.JsonValue] = match GetField(root, "bufferViews") {
+		.None => .None
+		.Some(v) => .Some(try ExpectArray(v, "gltf.bufferViews"))
+	}
+	let out: List[RawBufferView] = []
+	match arrOpt {
+		.None => .Ok(out)
+		.Some(arr) => {
+			var i: I64 = 0
+			for i < arr.Len() {
+				let ctx = "gltf.bufferViews[" + I64ToString(i) + "]"
+				_ = try ExpectObject(arr[i], ctx)
+				let buffer = try GetRequiredInt(arr[i], "buffer", ctx)
+				let byteOffset = match try GetIntField(arr[i], "byteOffset", ctx) {
+					.Some(n) => n
+					.None => 0
+				}
+				let byteLength = try GetRequiredInt(arr[i], "byteLength", ctx)
+				let byteStride = try GetIntField(arr[i], "byteStride", ctx)
+				out.Push(RawBufferView{
+					buffer: buffer
+					byteOffset: byteOffset
+					byteLength: byteLength
+					byteStride: byteStride
+				})
+				i += 1
+			}
+			.Ok(out)
+		}
+	}
+}
+
+fun ExtractBuffers(root: ^json.JsonValue) -> List[RawBuffer] ! GltfError {
+	let arrOpt: ?List[^json.JsonValue] = match GetField(root, "buffers") {
+		.None => .None
+		.Some(v) => .Some(try ExpectArray(v, "gltf.buffers"))
+	}
+	let out: List[RawBuffer] = []
+	match arrOpt {
+		.None => .Ok(out)
+		.Some(arr) => {
+			var i: I64 = 0
+			for i < arr.Len() {
+				let ctx = "gltf.buffers[" + I64ToString(i) + "]"
+				_ = try ExpectObject(arr[i], ctx)
+				let uri = try GetStringField(arr[i], "uri", ctx)
+				let byteLength = try GetRequiredInt(arr[i], "byteLength", ctx)
+				out.Push(RawBuffer{ uri: uri; byteLength: byteLength })
+				i += 1
+			}
+			.Ok(out)
+		}
+	}
+}
+
+fun ExtractMaterials(root: ^json.JsonValue) -> List[RawMaterial] ! GltfError {
+	let arrOpt: ?List[^json.JsonValue] = match GetField(root, "materials") {
+		.None => .None
+		.Some(v) => .Some(try ExpectArray(v, "gltf.materials"))
+	}
+	let out: List[RawMaterial] = []
+	match arrOpt {
+		.None => .Ok(out)
+		.Some(arr) => {
+			var i: I64 = 0
+			for i < arr.Len() {
+				let ctx = "gltf.materials[" + I64ToString(i) + "]"
+				_ = try ExpectObject(arr[i], ctx)
+				let name = match try GetStringField(arr[i], "name", ctx) {
+					.Some(s) => s
+					.None => ""
+				}
+				var baseColorFactor: List[F32] = [1.0 as F32, 1.0 as F32, 1.0 as F32, 1.0 as F32]
+				var metallicFactor: F32 = 1.0 as F32
+				var roughnessFactor: F32 = 1.0 as F32
+				var baseColorTexture: ?I64 = .None
+				let pbrV = try ExtractOptionalObject(arr[i], "pbrMetallicRoughness", ctx)
+				match pbrV {
+					.Some(p) => {
+						let pctx = ctx + ".pbrMetallicRoughness"
+						if let .Some(f) = try GetF32ArrayField(p, "baseColorFactor", pctx, 4) {
+							baseColorFactor = f
+						}
+						if let .Some(f) = try GetF32Field(p, "metallicFactor", pctx) {
+							metallicFactor = f
+						}
+						if let .Some(f) = try GetF32Field(p, "roughnessFactor", pctx) {
+							roughnessFactor = f
+						}
+						baseColorTexture = try GetTextureInfoIndex(p, "baseColorTexture", pctx)
+					}
+					.None => {}
+				}
+				let normalTexture = try GetTextureInfoIndex(arr[i], "normalTexture", ctx)
+				let doubleSided = match try GetBoolField(arr[i], "doubleSided", ctx) {
+					.Some(b) => b
+					.None => false
+				}
+				out.Push(RawMaterial{
+					name: name
+					baseColorFactor: baseColorFactor
+					metallicFactor: metallicFactor
+					roughnessFactor: roughnessFactor
+					baseColorTexture: baseColorTexture
+					normalTexture: normalTexture
+					doubleSided: doubleSided
+				})
+				i += 1
+			}
+			.Ok(out)
+		}
+	}
+}
+
+fun ExtractTextures(root: ^json.JsonValue) -> List[RawTexture] ! GltfError {
+	let arrOpt: ?List[^json.JsonValue] = match GetField(root, "textures") {
+		.None => .None
+		.Some(v) => .Some(try ExpectArray(v, "gltf.textures"))
+	}
+	let out: List[RawTexture] = []
+	match arrOpt {
+		.None => .Ok(out)
+		.Some(arr) => {
+			var i: I64 = 0
+			for i < arr.Len() {
+				let ctx = "gltf.textures[" + I64ToString(i) + "]"
+				_ = try ExpectObject(arr[i], ctx)
+				let name = match try GetStringField(arr[i], "name", ctx) {
+					.Some(s) => s
+					.None => ""
+				}
+				let source = try GetIntField(arr[i], "source", ctx)
+				let sampler = try GetIntField(arr[i], "sampler", ctx)
+				out.Push(RawTexture{ name: name; source: source; sampler: sampler })
+				i += 1
+			}
+			.Ok(out)
+		}
+	}
+}
+
+fun ExtractImages(root: ^json.JsonValue) -> List[RawImage] ! GltfError {
+	let arrOpt: ?List[^json.JsonValue] = match GetField(root, "images") {
+		.None => .None
+		.Some(v) => .Some(try ExpectArray(v, "gltf.images"))
+	}
+	let out: List[RawImage] = []
+	match arrOpt {
+		.None => .Ok(out)
+		.Some(arr) => {
+			var i: I64 = 0
+			for i < arr.Len() {
+				let ctx = "gltf.images[" + I64ToString(i) + "]"
+				_ = try ExpectObject(arr[i], ctx)
+				let name = match try GetStringField(arr[i], "name", ctx) {
+					.Some(s) => s
+					.None => ""
+				}
+				let uri = try GetStringField(arr[i], "uri", ctx)
+				let bufferView = try GetIntField(arr[i], "bufferView", ctx)
+				let mimeType = match try GetStringField(arr[i], "mimeType", ctx) {
+					.Some(s) => s
+					.None => ""
+				}
+				out.Push(RawImage{
+					name: name
+					uri: uri
+					bufferView: bufferView
+					mimeType: mimeType
+				})
+				i += 1
+			}
+			.Ok(out)
+		}
+	}
+}
+
+fun ExtractSamplerCount(root: ^json.JsonValue) -> I64 ! GltfError {
+	match GetField(root, "samplers") {
+		.None => .Ok(0)
+		.Some(v) => {
+			let arr = try ExpectArray(v, "gltf.samplers")
+			.Ok(arr.Len())
+		}
+	}
+}
+
+/// Validates strict JSON syntax and extracts every supported glTF JSON field into raw typed structs.
+fun ExtractGltf(jsonBytes: List[U8], limits: Limits) -> RawGltf ! GltfError {
+	let rawText = String.FromBytes(jsonBytes)
+	let text = if rawText.Len() >= 3 && rawText.ByteAt(0) == 0xEF as U8 && rawText.ByteAt(1) == 0xBB as U8 && rawText.ByteAt(2) == 0xBF as U8 { rawText.Slice(3, rawText.Len()) } else { rawText }
+	try ValidateJsonText(text)
+	let root = json.JsonValue.Parse(text)
+	_ = try ExpectObject(root, "gltf")
+	let assetV = match GetField(root, "asset") {
+		.Some(v) => v
+		.None => return .Err(GltfError.New(.InvalidFormat, "gltf.asset is required"))
+	}
+	_ = try ExpectObject(assetV, "gltf.asset")
+	let version = try GetRequiredString(assetV, "version", "gltf.asset")
+	if version != "2.0" {
+		return .Err(GltfError.New(.Unsupported, "gltf.asset.version must be \"2.0\", got \"" + version + "\""))
+	}
+	let requiredExtensions = match try GetStringArrayField(root, "extensionsRequired", "gltf") {
+		.Some(xs) => xs
+		.None => List[String].New()
+	}
+	let scenes = try ExtractScenes(root)
+	let defaultScene = try GetIntField(root, "scene", "gltf")
+	let nodes = try ExtractNodes(root, limits)
+	let meshes = try ExtractMeshes(root)
+	let accessors = try ExtractAccessors(root)
+	let bufferViews = try ExtractBufferViews(root)
+	let buffers = try ExtractBuffers(root)
+	let materials = try ExtractMaterials(root)
+	let textures = try ExtractTextures(root)
+	let images = try ExtractImages(root)
+	let samplerCount = try ExtractSamplerCount(root)
+	.Ok(RawGltf{
+		scenes: scenes
+		defaultScene: defaultScene
+		nodes: nodes
+		meshes: meshes
+		accessors: accessors
+		bufferViews: bufferViews
+		buffers: buffers
+		materials: materials
+		textures: textures
+		images: images
+		requiredExtensions: requiredExtensions
+		samplerCount: samplerCount
+	})
+}

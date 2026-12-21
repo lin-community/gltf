@@ -1,0 +1,340 @@
+//! glTF bufferView/accessor validation and decoding into tightly packed
+//! `F32` vertex attributes and `U32` indices.
+
+import core.mem
+
+const I64_MAX_SAFE: I64 = 9223372036854775807
+
+/// Validated byte layout of a single glTF accessor.
+struct AccessorLayout {
+	componentType: I64
+	componentSize: I64
+	components: I64
+	normalized: Bool
+	count: I64
+	bufferIndex: I64
+	offset: I64
+	stride: I64
+}
+
+fun SafeAddNonNeg(a: I64, b: I64) -> ?I64 {
+	if a < 0 || b < 0 { return .None }
+	if a > I64_MAX_SAFE - b { return .None }
+	.Some(a + b)
+}
+
+fun SafeMulNonNeg(a: I64, b: I64) -> ?I64 {
+	if a < 0 || b < 0 { return .None }
+	if a == 0 || b == 0 { return .Some(0) }
+	if a > I64_MAX_SAFE / b { return .None }
+	.Some(a * b)
+}
+
+fun AccessorReadU16LE(data: List[U8], off: I64) -> U32 {
+	data[off] as U32 | data[off + 1] as U32 << 8
+}
+
+fun AccessorReadU32LE(data: List[U8], off: I64) -> U32 {
+	data[off] as U32 | data[off + 1] as U32 << 8 | data[off + 2] as U32 << 16 | data[off + 3] as U32 << 24
+}
+
+fun AccessorReadF32LE(data: List[U8], off: I64) -> F32 {
+	let bits = AccessorReadU32LE(data, off)
+	unsafe {
+		mem.BitCast[F32, U32](bits)
+	}
+}
+
+fun IsFiniteF32(v: F32) -> Bool {
+	v == v && v - v == 0.0 as F32
+}
+
+fun AccessorErr(kind: GltfErrorKind, msg: String) -> GltfError {
+	GltfError.New(kind, msg)
+}
+
+/// Validates all bufferViews against resolved buffers (bounds, overflow, byteStride sanity).
+fun ValidateBufferViews(views: List[RawBufferView], buffers: List[BufferData]) -> Unit ! GltfError {
+	var i: I64 = 0
+	for i < views.Len() {
+		let ctx = "bufferViews[" + I64ToString(i) + "]"
+		let v = views[i]
+		if v.buffer < 0 || v.buffer >= buffers.Len() {
+			return .Err(AccessorErr(.OutOfBounds, ctx + ": buffer index out of range"))
+		}
+		if v.byteOffset < 0 || v.byteLength < 0 {
+			return .Err(AccessorErr(.InvalidFormat, ctx + ": byteOffset/byteLength must be non-negative"))
+		}
+		if let .Some(stride) = v.byteStride {
+			if stride <= 0 {
+				return .Err(AccessorErr(.InvalidFormat, ctx + ": byteStride must be > 0"))
+			}
+			if stride > 252 {
+				return .Err(AccessorErr(.InvalidFormat, ctx + ": byteStride must be <= 252"))
+			}
+			if stride % 4 != 0 {
+				return .Err(AccessorErr(.InvalidFormat, ctx + ": byteStride must be a multiple of 4"))
+			}
+			if stride < 4 {
+				return .Err(AccessorErr(.InvalidFormat, ctx + ": byteStride must be at least 4"))
+			}
+		}
+		let end = match SafeAddNonNeg(v.byteOffset, v.byteLength) {
+			.Some(e) => e
+			.None => return .Err(AccessorErr(.OutOfBounds, ctx + ": byte range overflows"))
+		}
+		if end > buffers[v.buffer].length {
+			return .Err(AccessorErr(.OutOfBounds, ctx + ": exceeds buffer byteLength"))
+		}
+		if buffers[v.buffer].length < 0 {
+			return .Err(AccessorErr(.InvalidFormat, "buffer: negative byteLength"))
+		}
+		i += 1
+	}
+	.Ok(.())
+}
+
+/// Computes and validates an accessor's absolute byte layout, rejecting sparse,
+/// unsupported component/type values, invalid strides, misalignment, and overflow.
+fun ComputeAccessorLayout(acc: RawAccessor, views: List[RawBufferView], buffers: List[BufferData], ctx: String) -> AccessorLayout ! GltfError {
+	if acc.sparse {
+		return .Err(AccessorErr(.Unsupported, ctx + ": sparse accessors are not supported"))
+	}
+	var componentSize: I64 = 0
+	if acc.componentType == COMPONENT_UNSIGNED_BYTE {
+		componentSize = 1
+	} else if acc.componentType == COMPONENT_UNSIGNED_SHORT {
+		componentSize = 2
+	} else if acc.componentType == COMPONENT_UNSIGNED_INT {
+		componentSize = 4
+	} else if acc.componentType == COMPONENT_FLOAT {
+		componentSize = 4
+	} else {
+		return .Err(AccessorErr(.Unsupported, ctx + ": unsupported componentType " + I64ToString(acc.componentType)))
+	}
+	var components: I64 = 0
+	if acc.accessorType == "SCALAR" {
+		components = 1
+	} else if acc.accessorType == "VEC2" {
+		components = 2
+	} else if acc.accessorType == "VEC3" {
+		components = 3
+	} else if acc.accessorType == "VEC4" {
+		components = 4
+	} else if acc.accessorType == "MAT4" {
+		components = 16
+	} else {
+		return .Err(AccessorErr(.Unsupported, ctx + ": unsupported accessor type " + acc.accessorType))
+	}
+	if acc.normalized && acc.componentType == COMPONENT_FLOAT {
+		return .Err(AccessorErr(.InvalidFormat, ctx + ": normalized must be false for FLOAT accessors"))
+	}
+	if acc.count < 0 {
+		return .Err(AccessorErr(.InvalidFormat, ctx + ": count must be non-negative"))
+	}
+	if acc.byteOffset < 0 {
+		return .Err(AccessorErr(.InvalidFormat, ctx + ": byteOffset must be non-negative"))
+	}
+	let elementSize = match SafeMulNonNeg(componentSize, components) {
+		.Some(s) => s
+		.None => return .Err(AccessorErr(.OutOfBounds, ctx + ": element size overflows"))
+	}
+	match acc.bufferView {
+		.None => {
+			if acc.byteOffset != 0 {
+				return .Err(AccessorErr(.InvalidFormat, ctx + ": byteOffset must be 0 when bufferView is absent"))
+			}
+			return .Ok(AccessorLayout{
+				componentType: acc.componentType
+				componentSize: componentSize
+				components: components
+				normalized: acc.normalized
+				count: acc.count
+				bufferIndex: -1
+				offset: 0
+				stride: elementSize
+			})
+		}
+		.Some(viewIdx) => {
+			if viewIdx < 0 || viewIdx >= views.Len() {
+				return .Err(AccessorErr(.OutOfBounds, ctx + ": bufferView index out of range"))
+			}
+			let view = views[viewIdx]
+			if view.buffer < 0 || view.buffer >= buffers.Len() {
+				return .Err(AccessorErr(.OutOfBounds, ctx + ": buffer index out of range"))
+			}
+			let absBase = match SafeAddNonNeg(view.byteOffset, acc.byteOffset) {
+				.Some(v) => v
+				.None => return .Err(AccessorErr(.OutOfBounds, ctx + ": absolute offset overflows"))
+			}
+			if absBase % componentSize != 0 {
+				return .Err(AccessorErr(.InvalidFormat, ctx + ": accessor offset is misaligned for component size"))
+			}
+			var stride = elementSize
+			if let .Some(st) = view.byteStride {
+				if st <= 0 || st > 252 || st % 4 != 0 {
+					return .Err(AccessorErr(.InvalidFormat, ctx + ": invalid byteStride"))
+				}
+				if st < elementSize {
+					return .Err(AccessorErr(.InvalidFormat, ctx + ": byteStride is smaller than element size"))
+				}
+				stride = st
+			}
+			if acc.count > 0 {
+				let span = match SafeMulNonNeg(acc.count - 1, stride) {
+					.Some(s) => s
+					.None => return .Err(AccessorErr(.OutOfBounds, ctx + ": accessor span overflows"))
+				}
+				let lastStart = match SafeAddNonNeg(acc.byteOffset, span) {
+					.Some(s) => s
+					.None => return .Err(AccessorErr(.OutOfBounds, ctx + ": accessor end offset overflows"))
+				}
+				let lastEnd = match SafeAddNonNeg(lastStart, elementSize) {
+					.Some(s) => s
+					.None => return .Err(AccessorErr(.OutOfBounds, ctx + ": accessor end offset overflows"))
+				}
+				if lastEnd > view.byteLength {
+					return .Err(AccessorErr(.OutOfBounds, ctx + ": accessor byte range exceeds bufferView bounds"))
+				}
+			}
+			return .Ok(AccessorLayout{
+				componentType: acc.componentType
+				componentSize: componentSize
+				components: components
+				normalized: acc.normalized
+				count: acc.count
+				bufferIndex: view.buffer
+				offset: absBase
+				stride: stride
+			})
+		}
+	}
+}
+
+/// Validates every accessor in the document and returns its layout in declaration order.
+fun ValidateAllAccessors(accessors: List[RawAccessor], views: List[RawBufferView], buffers: List[BufferData]) -> List[AccessorLayout] ! GltfError {
+	let out: List[AccessorLayout] = List[AccessorLayout].WithCapacity(accessors.Len())
+	var i: I64 = 0
+	for i < accessors.Len() {
+		let ctx = "accessors[" + I64ToString(i) + "]"
+		out.Push(try ComputeAccessorLayout(accessors[i], views, buffers, ctx))
+		i += 1
+	}
+	.Ok(out)
+}
+
+fun ReadFloatComponent(data: List[U8], at: I64, layout: AccessorLayout, ctx: String) -> F32 ! GltfError {
+	if at < 0 || at + layout.componentSize > data.Len() {
+		return .Err(AccessorErr(.OutOfBounds, ctx + ": component read out of bounds"))
+	}
+	if layout.componentType == COMPONENT_UNSIGNED_BYTE {
+		let b = data[at] as I64
+		if layout.normalized { return .Ok(b as F32 / 255.0 as F32) }
+		return .Ok(b as F32)
+	}
+	if layout.componentType == COMPONENT_UNSIGNED_SHORT {
+		let v = AccessorReadU16LE(data, at) as I64
+		if layout.normalized { return .Ok(v as F32 / 65535.0 as F32) }
+		return .Ok(v as F32)
+	}
+	if layout.componentType == COMPONENT_UNSIGNED_INT {
+		let v = AccessorReadU32LE(data, at)
+		if layout.normalized { return .Ok(v as F32 / 4294967295.0 as F32) }
+		return .Ok(v as F32)
+	}
+	if layout.componentType == COMPONENT_FLOAT {
+		let f = AccessorReadF32LE(data, at)
+		if !IsFiniteF32(f) {
+			return .Err(AccessorErr(.InvalidFormat, ctx + ": accessor contains non-finite F32 value"))
+		}
+		return .Ok(f)
+	}
+	.Err(AccessorErr(.Unsupported, ctx + ": unsupported componentType"))
+}
+
+/// Decodes an accessor into `count * components` tightly packed F32 values.
+/// Zero-initializes when the source accessor has no bufferView.
+fun DecodeAccessorFloat(layout: AccessorLayout, buffers: List[BufferData], ctx: String) -> List[F32] ! GltfError {
+	let total = match SafeMulNonNeg(layout.count, layout.components) {
+		.Some(n) => n
+		.None => return .Err(AccessorErr(.LimitExceeded, ctx + ": decoded element count overflows"))
+	}
+	let out = List[F32].WithCapacity(total)
+	if layout.bufferIndex < 0 {
+		var i: I64 = 0
+		for i < total {
+			out.Push(0.0 as F32)
+			i += 1
+		}
+		return .Ok(out)
+	}
+	if layout.bufferIndex >= buffers.Len() {
+		return .Err(AccessorErr(.OutOfBounds, ctx + ": buffer index out of range"))
+	}
+	let data = buffers[layout.bufferIndex].bytes
+	var off = layout.offset
+	var e: I64 = 0
+	for e < layout.count {
+		var c: I64 = 0
+		for c < layout.components {
+			let at = off + c * layout.componentSize
+			let f = try ReadFloatComponent(data, at, layout, ctx)
+			out.Push(f)
+			c += 1
+		}
+		off += layout.stride
+		e += 1
+	}
+	.Ok(out)
+}
+
+/// Decodes an index accessor (SCALAR U8/U16/U32) and validates every index < `vertexCount`.
+fun DecodeAccessorIndices(layout: AccessorLayout, buffers: List[BufferData], vertexCount: I64) -> List[U32] ! GltfError {
+	if layout.componentType != COMPONENT_UNSIGNED_BYTE && layout.componentType != COMPONENT_UNSIGNED_SHORT && layout.componentType != COMPONENT_UNSIGNED_INT {
+		return .Err(AccessorErr(.Unsupported, "indices: componentType must be UNSIGNED_BYTE, UNSIGNED_SHORT, or UNSIGNED_INT"))
+	}
+	if layout.components != 1 {
+		return .Err(AccessorErr(.InvalidFormat, "indices: accessor type must be SCALAR"))
+	}
+	if layout.normalized {
+		return .Err(AccessorErr(.InvalidFormat, "indices: normalized must be false"))
+	}
+	let out = List[U32].WithCapacity(layout.count)
+	if layout.bufferIndex < 0 {
+		if layout.count > 0 && vertexCount <= 0 {
+			return .Err(AccessorErr(.OutOfBounds, "indices: index 0 out of vertex range"))
+		}
+		var z: I64 = 0
+		for z < layout.count {
+			out.Push(0 as U32)
+			z += 1
+		}
+		return .Ok(out)
+	}
+	if layout.bufferIndex >= buffers.Len() {
+		return .Err(AccessorErr(.OutOfBounds, "indices: buffer index out of range"))
+	}
+	let data = buffers[layout.bufferIndex].bytes
+	var off = layout.offset
+	var e: I64 = 0
+	for e < layout.count {
+		if off < 0 || off + layout.componentSize > data.Len() {
+			return .Err(AccessorErr(.OutOfBounds, "indices: component read out of bounds"))
+		}
+		var val: U32 = 0 as U32
+		if layout.componentType == COMPONENT_UNSIGNED_BYTE {
+			val = data[off] as U32
+		} else if layout.componentType == COMPONENT_UNSIGNED_SHORT {
+			val = AccessorReadU16LE(data, off)
+		} else {
+			val = AccessorReadU32LE(data, off)
+		}
+		if val as I64 >= vertexCount {
+			return .Err(AccessorErr(.OutOfBounds, "indices: index " + I64ToString(val as I64) + " out of vertex range " + I64ToString(vertexCount)))
+		}
+		out.Push(val)
+		off += layout.stride
+		e += 1
+	}
+	.Ok(out)
+}

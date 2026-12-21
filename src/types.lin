@@ -1,0 +1,304 @@
+//! Public data model, errors, limits, and GPU-agnostic output types for the glTF loader.
+
+/// Package version.
+pub const VERSION: String = "0.1.0"
+
+/// Default maximum input document size and cumulative decoded resource size (64 MiB).
+pub const DEFAULT_MAX_BYTES: I64 = 67_108_864
+/// Default maximum number of nodes in the node hierarchy (4096).
+pub const DEFAULT_MAX_NODES: I64 = 4_096
+/// Default maximum node hierarchy depth, counting root nodes as depth 1 (128).
+pub const DEFAULT_MAX_DEPTH: I64 = 128
+/// Default maximum total decoded vertices across all mesh primitives (1,000,000).
+pub const DEFAULT_MAX_VERTICES: I64 = 1_000_000
+/// Default maximum total decoded indices across all mesh primitives (3,000,000).
+pub const DEFAULT_MAX_INDICES: I64 = 3_000_000
+
+/// glTF accessor componentType value for unsigned 8-bit integer.
+pub const COMPONENT_UNSIGNED_BYTE: I64 = 5121
+/// glTF accessor componentType value for unsigned 16-bit integer.
+pub const COMPONENT_UNSIGNED_SHORT: I64 = 5123
+/// glTF accessor componentType value for unsigned 32-bit integer.
+pub const COMPONENT_UNSIGNED_INT: I64 = 5125
+/// glTF accessor componentType value for 32-bit IEEE floating point.
+pub const COMPONENT_FLOAT: I64 = 5126
+
+/// glTF primitive mode: points.
+pub const MODE_POINTS: I64 = 0
+/// glTF primitive mode: lines.
+pub const MODE_LINES: I64 = 1
+/// glTF primitive mode: line loop.
+pub const MODE_LINE_LOOP: I64 = 2
+/// glTF primitive mode: line strip.
+pub const MODE_LINE_STRIP: I64 = 3
+/// glTF primitive mode: triangles (default).
+pub const MODE_TRIANGLES: I64 = 4
+/// glTF primitive mode: triangle strip.
+pub const MODE_TRIANGLE_STRIP: I64 = 5
+/// glTF primitive mode: triangle fan.
+pub const MODE_TRIANGLE_FAN: I64 = 6
+
+/// Returns the package version string.
+pub fun Version() -> String {
+	VERSION
+}
+
+/// Categories of errors returned by glTF loading operations.
+pub enum GltfErrorKind {
+	/// Malformed JSON syntax or malformed GLB container (header/chunking/length/order).
+	Parse
+	/// Structurally valid input that violates glTF semantic rules (types, counts, stride, cycles).
+	InvalidFormat
+	/// An index, offset, or accessor byte range falls outside its target.
+	OutOfBounds
+	/// A valid glTF feature that this static-mesh v0.1 loader intentionally does not support.
+	Unsupported
+	/// A safety budget in `Limits` was exceeded.
+	LimitExceeded
+	/// An external buffer or image resource could not be loaded.
+	Io
+}
+
+/// Returns a stable symbolic name for an error category.
+pub fun GltfErrorKindName(kind: GltfErrorKind) -> String {
+	match kind {
+		.Parse => "Parse"
+		.InvalidFormat => "InvalidFormat"
+		.OutOfBounds => "OutOfBounds"
+		.Unsupported => "Unsupported"
+		.LimitExceeded => "LimitExceeded"
+		.Io => "Io"
+	}
+}
+
+/// Structured error returned by every fallible glTF loader operation.
+pub struct GltfError {
+	pub kind: GltfErrorKind
+	pub message: String
+}
+
+def GltfError {
+	/// Constructs a new error with `kind` and a human-readable `message`.
+	pub fun New(kind: GltfErrorKind, message: String) -> GltfError {
+		GltfError{ kind: kind; message: message }
+	}
+}
+
+def GltfError: ToString {
+	/// Formats the error as `"<Kind>: <message>"`.
+	pub fun ToString(self) -> String {
+		GltfErrorKindName(self.kind) + ": " + self.message
+	}
+}
+
+/// Safety budgets applied to every glTF/GLB load. All fields must be positive.
+pub struct Limits {
+	/// Maximum input document bytes and maximum cumulative decoded buffer + image bytes.
+	pub maxBytes: I64 = DEFAULT_MAX_BYTES
+	/// Maximum number of entries in the `nodes` array.
+	pub maxNodes: I64 = DEFAULT_MAX_NODES
+	/// Maximum node hierarchy depth (root nodes have depth 1).
+	pub maxDepth: I64 = DEFAULT_MAX_DEPTH
+	/// Maximum total decoded vertices across all mesh primitives.
+	pub maxVertices: I64 = DEFAULT_MAX_VERTICES
+	/// Maximum total indices across all mesh primitives (generated for non-indexed primitives).
+	pub maxIndices: I64 = DEFAULT_MAX_INDICES
+}
+
+def Limits {
+	/// Returns the conservative default limits.
+	pub fun Default() -> Limits {
+		Limits{}
+	}
+
+	/// Validates that every limit is strictly positive.
+	pub fun Validate(self) -> Unit ! GltfError {
+		if self.maxBytes <= 0 {
+			return .Err(GltfError.New(.InvalidFormat, "limits: maxBytes must be > 0"))
+		}
+		if self.maxNodes <= 0 {
+			return .Err(GltfError.New(.InvalidFormat, "limits: maxNodes must be > 0"))
+		}
+		if self.maxDepth <= 0 {
+			return .Err(GltfError.New(.InvalidFormat, "limits: maxDepth must be > 0"))
+		}
+		if self.maxVertices <= 0 {
+			return .Err(GltfError.New(.InvalidFormat, "limits: maxVertices must be > 0"))
+		}
+		if self.maxIndices <= 0 {
+			return .Err(GltfError.New(.InvalidFormat, "limits: maxIndices must be > 0"))
+		}
+		.Ok(.())
+	}
+}
+
+/// A scene entry referencing one or more root nodes.
+pub struct GltfScene {
+	pub name: String
+	pub roots: List[I64]
+}
+
+/// A node in the glTF node hierarchy with resolved local and world matrices.
+///
+/// Both matrices are 16 `F32` values in column-major order (translation in indices 12..14).
+pub struct GltfNode {
+	pub name: String
+	pub mesh: ?I64
+	pub children: List[I64]
+	pub localMatrix: List[F32]
+	pub worldMatrix: List[F32]
+}
+
+/// A named mesh containing one or more primitives.
+pub struct GltfMesh {
+	pub name: String
+	pub primitives: List[GltfPrimitive]
+}
+
+/// A decoded vertex attribute semantic (e.g. `POSITION`, `NORMAL`, `TEXCOORD_0`).
+pub struct GltfAttribute {
+	pub semantic: String
+	pub componentCount: I64
+	pub values: List[F32]
+}
+
+/// A single mesh primitive with tightly packed `F32` attributes and `U32` indices.
+pub struct GltfPrimitive {
+	pub attributes: List[GltfAttribute]
+	/// Tightly packed `POSITION` values (`vertexCount * 3` floats).
+	pub positions: List[F32]
+	/// Tightly packed `NORMAL` values (`vertexCount * 3` floats), or empty when absent.
+	pub normals: List[F32]
+	/// Tightly packed `TEXCOORD_0` values (`vertexCount * 2` floats), or empty when absent.
+	pub texCoords: List[F32]
+	/// Indices into the primitive's vertices. Generated sequentially when the source had no indices.
+	pub indices: List[U32]
+	pub vertexCount: I64
+	/// `true` when the source primitive supplied an `indices` accessor; `false` for generated indices.
+	pub indexed: Bool
+	/// glTF primitive topology mode (`4` = triangles by default).
+	pub mode: I64
+	pub material: ?I64
+}
+
+def GltfPrimitive {
+	/// Returns the decoded attribute for `semantic`, or `.None` if the primitive lacks it.
+	pub fun Attribute(self, semantic: String) -> ?GltfAttribute {
+		var i: I64 = 0
+		for i < self.attributes.Len() {
+			if self.attributes[i].semantic == semantic { return .Some(self.attributes[i]) }
+			i += 1
+		}
+		.None
+	}
+}
+
+/// A decoded PBR metallic-roughness material.
+pub struct GltfMaterial {
+	pub name: String
+	/// RGBA factors, always 4 floats. Defaults to `[1, 1, 1, 1]`.
+	pub baseColorFactor: List[F32]
+	pub metallicFactor: F32
+	pub roughnessFactor: F32
+	pub baseColorTexture: ?I64
+	pub normalTexture: ?I64
+	pub doubleSided: Bool
+}
+
+/// A texture reference into `images` and optional `samplers`.
+pub struct GltfTexture {
+	pub name: String
+	pub source: ?I64
+	pub sampler: ?I64
+}
+
+/// A decoded image payload with mime type and raw bytes.
+pub struct GltfImage {
+	pub name: String
+	pub mimeType: String
+	/// Original URI for URI-backed images, or `""` for bufferView-backed images.
+	pub uri: String
+	pub bytes: List[U8]
+}
+
+/// Top-level GPU-agnostic decoded glTF asset.
+pub struct GltfAsset {
+	pub scenes: List[GltfScene]
+	/// Index into `scenes`, or `-1` when the asset declares no scenes.
+	pub defaultScene: I64
+	pub nodes: List[GltfNode]
+	pub meshes: List[GltfMesh]
+	pub materials: List[GltfMaterial]
+	pub textures: List[GltfTexture]
+	pub images: List[GltfImage]
+}
+
+def GltfAsset {
+	/// Returns the scene selected by the asset's `scene` field (or scene 0 when omitted).
+	pub fun DefaultScene(self) -> ?GltfScene {
+		if self.defaultScene >= 0 && self.defaultScene < self.scenes.Len() {
+			return .Some(self.scenes[self.defaultScene])
+		}
+		.None
+	}
+}
+
+// --- Internal resource & budget helpers (shared across module files) ---
+
+/// Resolved buffer payload and its declared glTF `byteLength`.
+struct BufferData {
+	bytes: List[U8]
+	length: I64
+}
+
+/// Accumulates resource, vertex, and index budgets across a load.
+struct Budget {
+	limits: Limits
+	totalResourceBytes: I64
+	totalVertices: I64
+	totalIndices: I64
+}
+
+def Budget {
+	fun New(limits: Limits) -> Budget {
+		Budget{
+			limits: limits
+			totalResourceBytes: 0
+			totalVertices: 0
+			totalIndices: 0
+		}
+	}
+
+	fun ChargeResourceBytes(var self, n: I64, what: String) -> Unit ! GltfError {
+		if n < 0 {
+			return .Err(GltfError.New(.InvalidFormat, what + ": negative resource size"))
+		}
+		if n > self.limits.maxBytes - self.totalResourceBytes {
+			return .Err(GltfError.New(.LimitExceeded, what + ": resource bytes exceed maxBytes limit"))
+		}
+		self.totalResourceBytes += n
+		.Ok(.())
+	}
+
+	fun ChargeVertices(var self, n: I64) -> Unit ! GltfError {
+		if n < 0 {
+			return .Err(GltfError.New(.InvalidFormat, "primitive: negative vertex count"))
+		}
+		if n > self.limits.maxVertices - self.totalVertices {
+			return .Err(GltfError.New(.LimitExceeded, "primitive: total vertices exceed maxVertices limit"))
+		}
+		self.totalVertices += n
+		.Ok(.())
+	}
+
+	fun ChargeIndices(var self, n: I64) -> Unit ! GltfError {
+		if n < 0 {
+			return .Err(GltfError.New(.InvalidFormat, "primitive: negative index count"))
+		}
+		if n > self.limits.maxIndices - self.totalIndices {
+			return .Err(GltfError.New(.LimitExceeded, "primitive: total indices exceed maxIndices limit"))
+		}
+		self.totalIndices += n
+		.Ok(.())
+	}
+}
