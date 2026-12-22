@@ -12,7 +12,7 @@ Pure-Lin, zero-dependency glTF 2.0 / GLB static-mesh loader for the [Lin](https:
 
 ### Positioning
 
-`gltf 0.1.0` is the asset-loader layer for Lin 3D engines, WebGPU renderers, and tools. It is pure Lin (no `std.ffi`, `@Extern`, or `@Link`), has zero package dependencies, compiles on all Lin targets, and returns a deterministic, GPU-agnostic data model that can be uploaded to native WebGPU, browser WebGPU, or a headless test backend.
+`gltf 0.1.2` is the asset-loader layer for Lin 3D engines, WebGPU renderers, and tools. It is pure Lin (no `std.ffi`, `@Extern`, or `@Link`), has zero package dependencies, compiles on all Lin targets, and returns a deterministic, GPU-agnostic data model that can be uploaded to native WebGPU, browser WebGPU, or a headless test backend.
 
 ### Features
 
@@ -33,7 +33,7 @@ Add the package to `lin.toml`:
 
 ```toml
 [dependencies]
-"lin-community/gltf" = "0.1.0"
+"lin-community/gltf" = "0.1.2"
 ```
 
 Then fetch and build:
@@ -100,7 +100,7 @@ For format-specific entry points, use `LoadGlb`, `LoadGltf`, `LoadGltfWithLoader
 - `LoadGlb(data: List[U8], limits: Limits) -> GltfAsset ! GltfError` — GLB only.
 - `LoadGltf(data: List[U8], limits: Limits) -> GltfAsset ! GltfError` — JSON `.gltf` only, no external loader.
 - `LoadGltfWithLoader(data: List[U8], loader: (String) -> ?List[U8], limits: Limits) -> GltfAsset ! GltfError` — JSON `.gltf` with external loader.
-- `Version() -> String` — returns `"0.1.0"`.
+- `Version() -> String` — returns `"0.1.2"`.
 
 #### Output model
 

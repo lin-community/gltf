@@ -10,7 +10,7 @@
 
 ### 定位
 
-`gltf 0.1.0` 是 Lin 3D 引擎、WebGPU 渲染器与工具链的资产加载层。它 100% 纯 Lin（无 `std.ffi` / `@Extern` / `@Link`）、零第三方依赖、可编译到全部 Lin 目标平台，并输出确定性的 GPU 无关数据模型，可直接用于原生 WebGPU、浏览器 WebGPU 或无头测试后端。
+`gltf 0.1.2` 是 Lin 3D 引擎、WebGPU 渲染器与工具链的资产加载层。它 100% 纯 Lin（无 `std.ffi` / `@Extern` / `@Link`）、零第三方依赖、可编译到全部 Lin 目标平台，并输出确定性的 GPU 无关数据模型，可直接用于原生 WebGPU、浏览器 WebGPU 或无头测试后端。
 
 ### 特性
 
@@ -31,7 +31,7 @@
 
 ```toml
 [dependencies]
-"lin-community/gltf" = "0.1.0"
+"lin-community/gltf" = "0.1.2"
 ```
 
 然后拉取依赖并构建：
@@ -98,7 +98,7 @@ fun LoadWithExternalResources(modelBytes: List[U8]) -> Unit {
 - `LoadGlb(data: List[U8], limits: Limits) -> GltfAsset ! GltfError` — 仅加载 GLB。
 - `LoadGltf(data: List[U8], limits: Limits) -> GltfAsset ! GltfError` — 仅加载 JSON `.gltf`，无外部加载器。
 - `LoadGltfWithLoader(data: List[U8], loader: (String) -> ?List[U8], limits: Limits) -> GltfAsset ! GltfError` — 仅加载 JSON `.gltf`，带外部加载器。
-- `Version() -> String` — 返回 `"0.1.0"`。
+- `Version() -> String` — 返回 `"0.1.2"`。
 
 #### 输出模型
 

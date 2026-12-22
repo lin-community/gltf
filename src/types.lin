@@ -1,7 +1,7 @@
 //! Public data model, errors, limits, and GPU-agnostic output types for the glTF loader.
 
 /// Package version.
-pub const VERSION: String = "0.1.0"
+pub const VERSION: String = "0.1.2"
 
 /// Default maximum input document size and cumulative decoded resource size (64 MiB).
 pub const DEFAULT_MAX_BYTES: I64 = 67_108_864
