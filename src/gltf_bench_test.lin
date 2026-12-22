@@ -1,0 +1,127 @@
+@file:When(BuildTarget.IS_TEST)
+
+import core.mem
+import std.testing
+
+fun B_AppendU16LE(out: List[U8], v: U16) {
+	out.Push((v & 255u16) as U8)
+	out.Push((v >> 8 & 255u16) as U8)
+}
+
+fun B_AppendU32LE(out: List[U8], v: U32) {
+	out.Push((v & 255u32) as U8)
+	out.Push((v >> 8 & 255u32) as U8)
+	out.Push((v >> 16 & 255u32) as U8)
+	out.Push((v >> 24 & 255u32) as U8)
+}
+
+fun B_AppendF32LE(out: List[U8], v: F32) {
+	let bits: U32 = unsafe { mem.BitCast[U32, F32](v) }
+	B_AppendU32LE(out, bits)
+}
+
+fun B_GridJson(vertexCount: I64, indexCount: I64, totalBytes: I64) -> String {
+	let posBytes = vertexCount * 12
+	"{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{\"name\":\"grid\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":" + I64ToString(vertexCount) + ",\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":" + I64ToString(indexCount) + ",\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" + I64ToString(posBytes) + "},{\"buffer\":0,\"byteOffset\":" + I64ToString(posBytes) + ",\"byteLength\":" + I64ToString(indexCount * 2) + "}],\"buffers\":[{\"byteLength\":" + I64ToString(totalBytes) + "}]}"
+}
+
+fun B_GridBin(width: I64, height: I64) -> List[U8] {
+	let indexCount = (width - 1) * (height - 1) * 6
+	let out = List[U8].WithCapacity(width * height * 12 + indexCount * 2)
+	var y: I64 = 0
+	for y < height {
+		var x: I64 = 0
+		for x < width {
+			B_AppendF32LE(out, x as F32)
+			B_AppendF32LE(out, y as F32)
+			B_AppendF32LE(out, 0.0 as F32)
+			x += 1
+		}
+		y += 1
+	}
+	y = 0
+	for y < height - 1 {
+		var x: I64 = 0
+		for x < width - 1 {
+			let i0 = y * width + x
+			let i1 = i0 + 1
+			let i2 = i0 + width
+			let i3 = i2 + 1
+			B_AppendU16LE(out, i0 as U16)
+			B_AppendU16LE(out, i2 as U16)
+			B_AppendU16LE(out, i1 as U16)
+			B_AppendU16LE(out, i1 as U16)
+			B_AppendU16LE(out, i2 as U16)
+			B_AppendU16LE(out, i3 as U16)
+			x += 1
+		}
+		y += 1
+	}
+	out
+}
+
+fun B_BuildGlb(json: String, bin: List[U8]) -> List[U8] {
+	let jsonBytes = List[U8].WithCapacity(json.Len())
+	jsonBytes.AppendSlice(json.Bytes())
+	for jsonBytes.Len() % 4 != 0 {
+		jsonBytes.Push(b' ')
+	}
+	let paddedBin = List[U8].WithCapacity(bin.Len() + 3)
+	paddedBin.AppendSlice(bin.AsSlice())
+	for paddedBin.Len() % 4 != 0 {
+		paddedBin.Push(0 as U8)
+	}
+	let total = 12 + 8 + jsonBytes.Len() + 8 + paddedBin.Len()
+	let out = List[U8].WithCapacity(total)
+	B_AppendU32LE(out, 0x46546C67u32)
+	B_AppendU32LE(out, 2u32)
+	B_AppendU32LE(out, total as U32)
+	B_AppendU32LE(out, jsonBytes.Len() as U32)
+	B_AppendU32LE(out, 0x4E4F534Au32)
+	out.AppendSlice(jsonBytes.AsSlice())
+	B_AppendU32LE(out, paddedBin.Len() as U32)
+	B_AppendU32LE(out, 0x004E4942u32)
+	out.AppendSlice(paddedBin.AsSlice())
+	out
+}
+
+fun B_BuildGrid50000Glb() -> List[U8] {
+	let width: I64 = 250
+	let height: I64 = 200
+	let vertexCount = width * height
+	let indexCount = (width - 1) * (height - 1) * 6
+	let bin = B_GridBin(width, height)
+	let json = B_GridJson(vertexCount, indexCount, bin.Len())
+	B_BuildGlb(json, bin)
+}
+
+@Test
+fun TestGrid50000VerticesDecodeRegression(t: ^testing.Test) {
+	let glb = B_BuildGrid50000Glb()
+	match Load(glb, Limits.Default()) {
+		.Ok(asset) => {
+			t.Equal(asset.meshes.Len(), 1, "50k grid meshes")
+			let prim = asset.meshes[0].primitives[0]
+			t.Equal(prim.vertexCount, 50000, "50k vertex count")
+			t.Equal(prim.positions.Len(), 150000, "50k positions len")
+			t.Equal(prim.indices.Len(), 297306, "50k indices len")
+			t.Assert(prim.indexed, "50k grid indexed")
+			let last = prim.positions.Len() - 3
+			t.Assert(prim.positions[last] > 248.9 as F32 && prim.positions[last] < 249.1 as F32, "50k last vertex x")
+			t.Assert(prim.positions[last + 1] > 198.9 as F32 && prim.positions[last + 1] < 199.1 as F32, "50k last vertex y")
+		}
+		.Err(e) => t.Fail("50k grid load failed: " + e.ToString())
+	}
+}
+
+@Bench
+fun BenchLoadGrid50000(b: ^testing.Bench) {
+	let glb = B_BuildGrid50000Glb()
+	b.SetBytes(glb.Len())
+	b.Iter(() => {
+		match Load(glb, Limits.Default()) {
+			.Ok(asset) => b.Keep(asset)
+			.Err(e) => panic ("50k grid load failed: " + e.ToString())
+		}
+	})
+}

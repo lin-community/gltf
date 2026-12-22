@@ -1,6 +1,8 @@
 //! Binary glTF (GLB) container parser with strict header, chunk, alignment,
 //! ordering, duplicate-chunk, and bounds validation.
 
+import core.bits
+
 const GLB_MAGIC: U32 = 0x46546C67 as U32
 const GLB_VERSION_2: U32 = 2 as U32
 const GLB_CHUNK_JSON: U32 = 0x4E4F534A as U32
@@ -19,12 +21,11 @@ fun GlbParseErr(msg: String) -> GltfError {
 	GltfError.New(.Parse, "glb: " + msg)
 }
 
-fun GlbReadU32LE(data: List[U8], off: I64) -> U32 {
-	let b0 = data[off] as U32
-	let b1 = data[off + 1] as U32
-	let b2 = data[off + 2] as U32
-	let b3 = data[off + 3] as U32
-	b0 | b1 << 8 | b2 << 16 | b3 << 24
+fun GlbReadU32LE(data: List[U8], off: I64, what: String) -> U32 ! GltfError {
+	match bits.ReadU32LE(data.AsSlice(), off) {
+		.Some(v) => .Ok(v)
+		.None => .Err(GlbParseErr("truncated " + what))
+	}
 }
 
 fun GlbCopyRange(data: List[U8], start: I64, length: I64) -> List[U8] {
@@ -40,15 +41,15 @@ fun GlbCopyRange(data: List[U8], start: I64, length: I64) -> List[U8] {
 fun ParseGlb(data: List[U8]) -> GlbContainer ! GltfError {
 	let totalBytes = data.Len()
 	if totalBytes < GLB_HEADER_SIZE { return .Err(GlbParseErr("truncated header")) }
-	let magic = GlbReadU32LE(data, 0)
+	let magic = try GlbReadU32LE(data, 0, "header")
 	if magic != GLB_MAGIC {
 		return .Err(GlbParseErr("invalid magic (expected glTF)"))
 	}
-	let version = GlbReadU32LE(data, 4)
+	let version = try GlbReadU32LE(data, 4, "header")
 	if version != GLB_VERSION_2 {
 		return .Err(GltfError.New(.Unsupported, "glb: unsupported container version " + I64ToString(version as I64) + " (expected 2)"))
 	}
-	let declaredU32 = GlbReadU32LE(data, 8)
+	let declaredU32 = try GlbReadU32LE(data, 8, "header")
 	let declaredLen = declaredU32 as I64
 	if declaredLen != totalBytes {
 		return .Err(GlbParseErr("declared total length " + I64ToString(declaredLen) + " does not match input byte length " + I64ToString(totalBytes)))
@@ -63,8 +64,8 @@ fun ParseGlb(data: List[U8]) -> GlbContainer ! GltfError {
 		if remaining < GLB_CHUNK_HEADER_SIZE {
 			return .Err(GlbParseErr("truncated chunk header"))
 		}
-		let chunkLenU32 = GlbReadU32LE(data, pos)
-		let chunkType = GlbReadU32LE(data, pos + 4)
+		let chunkLenU32 = try GlbReadU32LE(data, pos, "chunk header")
+		let chunkType = try GlbReadU32LE(data, pos + 4, "chunk header")
 		let chunkLen = chunkLenU32 as I64
 		if chunkLen % 4 != 0 {
 			return .Err(GlbParseErr("chunk length is not a multiple of 4"))

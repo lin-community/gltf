@@ -125,11 +125,11 @@ fun T_BuildGlb(json: String, bin: List[U8], hasBin: Bool) -> List[U8] {
 }
 
 fun T_DataUri(bytes: List[U8]) -> String {
-	"data:application/octet-stream;base64," + encoding.Base64Encode(String.FromBytes(bytes))
+	"data:application/octet-stream;base64," + encoding.Base64Encode(bytes.AsSlice())
 }
 
 fun T_ImageDataUri(mime: String, bytes: List[U8]) -> String {
-	"data:" + mime + ";base64," + encoding.Base64Encode(String.FromBytes(bytes))
+	"data:" + mime + ";base64," + encoding.Base64Encode(bytes.AsSlice())
 }
 
 fun T_GltfDataUriDoc(buffer: List[U8], tailJson: String) -> String {
@@ -965,6 +965,22 @@ fun TestNegativeJsonSyntaxAndAsset(t: ^testing.Test) {
 	T_ExpectLoadErr(t, "json bad translation length", Load(T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"translation\":[1,2]}]}"), lim), .InvalidFormat)
 	T_ExpectLoadErr(t, "json bad baseColorFactor length", Load(T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1]}}]}"), lim), .InvalidFormat)
 	T_ExpectLoadErr(t, "json duplicate attribute semantic", Load(T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"POSITION\":0}}]}]}"), lim), .InvalidFormat)
+	T_ExpectLoadErr(t, "json duplicate object key", Load(T_StringToBytes("{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scene\":1}"), lim), .InvalidFormat)
+	var deep = StringBuilder.New()
+	deep.Append("{\"asset\":{\"version\":\"2.0\"},\"extras\":")
+	var di: I64 = 0
+	for di < MAX_JSON_DEPTH {
+		deep.Append("[")
+		di += 1
+	}
+	deep.Append("0")
+	di = 0
+	for di < MAX_JSON_DEPTH {
+		deep.Append("]")
+		di += 1
+	}
+	deep.Append("}")
+	T_ExpectLoadErr(t, "json nesting depth exceeded", Load(T_StringToBytes(deep.Build()), lim), .LimitExceeded)
 	let badUriDoc = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":1,\"uri\":\"data:application/octet-stream;base64,***\"}]}"
 	T_ExpectLoadErr(t, "data uri invalid base64", Load(T_StringToBytes(badUriDoc), lim), .Parse)
 	let nonBase64Doc = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":1,\"uri\":\"data:text/plain,hello\"}]}"

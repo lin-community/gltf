@@ -2,8 +2,23 @@
 
 import std.strings
 
+const BASE64_SUFFIX: String = ";base64"
+
 fun ResourceErr(kind: GltfErrorKind, msg: String) -> GltfError {
 	GltfError.New(kind, msg)
+}
+
+fun HasBase64HeaderSuffix(header: String) -> Bool {
+	let n = header.Len()
+	if n < 7 { return false }
+	var i: I64 = 0
+	for i < 7 {
+		let b = header.ByteAt(n - 7 + i)
+		let lower = if b >= b'A' && b <= b'Z' { (b as I64 + 32) as U8 } else { b }
+		if lower != BASE64_SUFFIX.ByteAt(i) { return false }
+		i += 1
+	}
+	true
 }
 
 fun Base64Val(b: U8) -> I64 {
@@ -125,7 +140,7 @@ fun DecodeDataUri(uri: String, maxDecodedBytes: I64) -> List[U8] ! GltfError {
 		return .Err(ResourceErr(.InvalidFormat, "data URI is missing comma separator"))
 	}
 	let header = uri.Slice(5, comma)
-	if header.Len() < 7 || !header.ToLower().EndsWith(";base64") {
+	if !HasBase64HeaderSuffix(header) {
 		return .Err(ResourceErr(.Unsupported, "only base64 data URIs are supported"))
 	}
 	let payload = uri.Slice(comma + 1, n)

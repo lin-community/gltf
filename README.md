@@ -17,7 +17,7 @@ Pure-Lin, zero-dependency glTF 2.0 / GLB static-mesh loader for the [Lin](https:
 ### Features
 
 - **GLB binary container**: validates magic `glTF`, version 2, exact declared total length, JSON-first chunk ordering, required JSON chunk, optional BIN chunk, 4-byte chunk alignment/padding, duplicate JSON/BIN rejection, unknown-chunk skipping, and overflow-safe bounds.
-- **glTF JSON documents**: strict RFC 8259 syntax validation (plus a nesting-depth cap), UTF-8 validation, BOM tolerance, and `asset.version == "2.0"`.
+- **glTF JSON documents**: strict RFC 8259 syntax validation (duplicate-key rejection plus a 128-level nesting cap), UTF-8 validation, BOM tolerance, and `asset.version == "2.0"`.
 - **Buffers and images**: GLB BIN chunk, `data:...;base64,` embedded buffers/images, and external URI resolution through a caller-supplied `(String) -> ?List[U8]` callback. Core has no file I/O.
 - **Scenes and nodes**: `scenes`, `nodes`, `children`, `mesh`, TRS (`translation` / `rotation` quaternion / `scale`), and column-major 4x4 `matrix`; composes local and world matrices, detects cycles/multiple parents, enforces hierarchy depth, and validates scene roots.
 - **Meshes and primitives**: multiple meshes, multiple primitives per mesh, arbitrary attribute semantics, required `POSITION`, optional indices (generated sequentially when absent), primitive topology mode 0..6, and material references.
@@ -25,7 +25,7 @@ Pure-Lin, zero-dependency glTF 2.0 / GLB static-mesh loader for the [Lin](https:
 - **Materials, textures, images**: `pbrMetallicRoughness` (`baseColorFactor`, `metallicFactor`, `roughnessFactor`, `baseColorTexture`), `normalTexture`, `doubleSided`; texture source/sampler index validation; image bytes from `bufferView`, data URI, or external loader callback.
 - **Security budgets**: `Limits` is enabled by default and validated before parsing; all offset/length/stride arithmetic is overflow-checked; large counts and bytes are rejected with structured errors instead of panicking or allocating unbounded data.
 - **Structured errors**: `GltfError { kind, message }` with `GltfErrorKind` (`Parse`, `InvalidFormat`, `OutOfBounds`, `Unsupported`, `LimitExceeded`, `Io`) and `ToString()`.
-- **Localized JSON dependency**: all `std.json` parsing and JSON field extraction live only in `src/json_extract.lin`, so a future Lin 0.20.0 strict `std.json` migration is isolated to one file.
+- **Localized value-type JSON dependency**: all `std.json` parsing and JSON field extraction live only in `src/json_extract.lin` and use the Lin 0.20.0 value-type `JsonValue.Obj(Map[String, JsonValue])` API with strict duplicate-key rejection and a 128-level nesting cap.
 
 ### Installation
 
@@ -43,7 +43,7 @@ lin fetch
 lin build
 ```
 
-Requires Lin `>=0.19.3` (verified with `0.19.4`).
+Requires Lin `>=0.20.0` (validated with official Lin `0.20.0`).
 
 ### Quick Start
 

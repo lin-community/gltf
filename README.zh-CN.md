@@ -15,7 +15,7 @@
 ### 特性
 
 - **GLB 二进制容器**：校验魔数 `glTF`、版本 2、声明总长度精确匹配、JSON 必须位于首块、必须存在 JSON 块、可选 BIN 块、块长度 4 字节对齐/填充、重复 JSON/BIN 拒绝、未知块跳过、溢出安全边界检查。
-- **glTF JSON 文档**：严格 RFC 8259 语法校验（含嵌套深度上限）、UTF-8 校验、允许 BOM，并要求 `asset.version == "2.0"`。
+- **glTF JSON 文档**：严格 RFC 8259 语法校验（拒绝重复对象键、128 层嵌套上限）、UTF-8 校验、允许 BOM，并要求 `asset.version == "2.0"`。
 - **Buffer 与 Image**：支持 GLB BIN 块、`data:...;base64,` 内嵌 buffer/image，以及通过调用方回调 `(String) -> ?List[U8]` 解析外部 URI；核心不做文件 I/O。
 - **Scene 与 Node**：解析 `scenes` / `nodes` / `children` / `mesh`，支持 TRS（`translation` / 四元数 `rotation` / `scale`）与列主序 4x4 `matrix`；计算局部/世界矩阵，检测环与多父节点，限制层级深度并校验场景根节点。
 - **Mesh 与 Primitive**：支持多 mesh、多 primitive、任意属性语义、必需 `POSITION`、可选索引（缺省时生成顺序索引）、primitive mode 0..6、材质引用。
@@ -23,7 +23,7 @@
 - **材质、纹理与图像**：`pbrMetallicRoughness`（`baseColorFactor`、`metallicFactor`、`roughnessFactor`、`baseColorTexture`）、`normalTexture`、`doubleSided`；校验纹理 source/sampler 索引；图像字节可来自 `bufferView`、data URI 或外部回调。
 - **安全上限**：`Limits` 默认启用并在解析前校验；所有偏移/长度/步长运算均防溢出；超限时返回结构化错误，不 panic、不无限分配。
 - **结构化错误**：`GltfError { kind, message }`、`GltfErrorKind`（`Parse` / `InvalidFormat` / `OutOfBounds` / `Unsupported` / `LimitExceeded` / `Io`）与 `ToString()`。
-- **JSON 依赖隔离**：所有 `std.json` 解析与 JSON 字段提取仅位于 `src/json_extract.lin`，便于未来 Lin 0.20.0 严格 `std.json` 迁移时局部替换。
+- **值类型 JSON 依赖隔离**：所有 `std.json` 解析与 JSON 字段提取仅位于 `src/json_extract.lin`，使用 Lin 0.20.0 值类型 `JsonValue.Obj(Map[String, JsonValue])` API，默认拒绝重复对象键并限制 128 层嵌套。
 
 ### 安装
 
@@ -41,7 +41,7 @@ lin fetch
 lin build
 ```
 
-要求 Lin `>=0.19.3`（已在 `0.19.4` 验证）。
+要求 Lin `>=0.20.0`（已用官方 Lin `0.20.0` 验证）。
 
 ### 快速开始
 
