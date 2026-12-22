@@ -43,7 +43,7 @@ lin fetch
 lin build
 ```
 
-Requires Lin `>=0.20.0` (validated with official Lin `0.20.0`).
+Requires Lin `>=0.20.0` (validated with official Lin `0.20.2`).
 
 ### Quick Start
 

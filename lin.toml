@@ -1,7 +1,7 @@
 [package]
 name = "gltf"
-version = "0.1.0"
-lin = ">=0.19.3"
+version = "0.1.1"
+lin = ">=0.20.0"
 entry = "src"
 description = "Pure-Lin glTF 2.0 / GLB static mesh loader with safe limits, accessors, node transforms, materials, textures, and GPU-agnostic decoded output."
 description_zh = "纯 Lin 实现的 glTF 2.0 / GLB 静态网格加载器，内置安全上限、访问器解码、节点变换、材质纹理与 GPU 无关输出。"
