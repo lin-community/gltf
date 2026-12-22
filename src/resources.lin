@@ -125,7 +125,7 @@ fun DecodeDataUri(uri: String, maxDecodedBytes: I64) -> List[U8] ! GltfError {
 		return .Err(ResourceErr(.InvalidFormat, "data URI is missing comma separator"))
 	}
 	let header = uri.Slice(5, comma)
-	if header.Len() < 7 || !header.ToLower().EndsWith(";base64") {
+	if header.Len() < 7 || !header.ToAsciiLower().EndsWith(";base64") {
 		return .Err(ResourceErr(.Unsupported, "only base64 data URIs are supported"))
 	}
 	let payload = uri.Slice(comma + 1, n)

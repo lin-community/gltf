@@ -125,11 +125,11 @@ fun T_BuildGlb(json: String, bin: List[U8], hasBin: Bool) -> List[U8] {
 }
 
 fun T_DataUri(bytes: List[U8]) -> String {
-	"data:application/octet-stream;base64," + encoding.Base64Encode(String.FromBytes(bytes))
+	"data:application/octet-stream;base64," + encoding.Base64Encode(bytes.AsSlice())
 }
 
 fun T_ImageDataUri(mime: String, bytes: List[U8]) -> String {
-	"data:" + mime + ";base64," + encoding.Base64Encode(String.FromBytes(bytes))
+	"data:" + mime + ";base64," + encoding.Base64Encode(bytes.AsSlice())
 }
 
 fun T_GltfDataUriDoc(buffer: List[U8], tailJson: String) -> String {
