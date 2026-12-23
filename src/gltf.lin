@@ -48,7 +48,7 @@ pub fun LoadGltfWithLoader(data: List[U8], loader: (String) -> ?List[U8], limits
 fun LoadInternal(data: List[U8], loader: (String) -> ?List[U8], hasLoader: Bool, limits: Limits, format: I64) -> GltfAsset ! GltfError {
 	try limits.Validate()
 	if data.Len() > limits.maxBytes {
-		return .Err(GltfError.New(.LimitExceeded, "input document exceeds maxBytes limit of " + I64ToString(limits.maxBytes)))
+		return .Err(GltfError.New(.LimitExceeded, "input document exceeds maxBytes limit of " + limits.maxBytes.ToString()))
 	}
 	var isGlb = false
 	if format == FORMAT_GLB {
@@ -113,7 +113,7 @@ fun ResolveBuffers(rawBuffers: List[RawBuffer], isGlb: Bool, glbBin: ?List[U8], 
 	var i: I64 = 0
 	for i < rawBuffers.Len() {
 		let b = rawBuffers[i]
-		let ctx = "buffers[" + I64ToString(i) + "]"
+		let ctx = "buffers[" + i.ToString() + "]"
 		if b.byteLength < 0 {
 			return .Err(GltfError.New(.InvalidFormat, ctx + ".byteLength must be non-negative"))
 		}
@@ -163,7 +163,7 @@ fun ResolveImages(rawImages: List[RawImage], rawViews: List[RawBufferView], buff
 	var i: I64 = 0
 	for i < rawImages.Len() {
 		let img = rawImages[i]
-		let ctx = "images[" + I64ToString(i) + "]"
+		let ctx = "images[" + i.ToString() + "]"
 		var hasUri = false
 		if let .Some(_) = img.uri {
 			hasUri = true
@@ -218,7 +218,7 @@ fun BuildTextures(rawTextures: List[RawTexture], imageCount: I64, samplerCount: 
 	var i: I64 = 0
 	for i < rawTextures.Len() {
 		let t = rawTextures[i]
-		let ctx = "textures[" + I64ToString(i) + "]"
+		let ctx = "textures[" + i.ToString() + "]"
 		match t.source {
 			.Some(s) => {
 				if s < 0 || s >= imageCount {
@@ -246,7 +246,7 @@ fun BuildMaterials(rawMaterials: List[RawMaterial], textureCount: I64) -> List[G
 	var i: I64 = 0
 	for i < rawMaterials.Len() {
 		let m = rawMaterials[i]
-		let ctx = "materials[" + I64ToString(i) + "]"
+		let ctx = "materials[" + i.ToString() + "]"
 		if m.baseColorFactor.Len() != 4 {
 			return .Err(GltfError.New(.InvalidFormat, ctx + ": baseColorFactor must have 4 components"))
 		}
@@ -349,14 +349,14 @@ fun BuildMeshes(rawMeshes: List[RawMesh], rawAccessors: List[RawAccessor], rawVi
 	var mi: I64 = 0
 	for mi < rawMeshes.Len() {
 		let rawMesh = rawMeshes[mi]
-		let meshCtx = "meshes[" + I64ToString(mi) + "]"
+		let meshCtx = "meshes[" + mi.ToString() + "]"
 		let outPrims = List[GltfPrimitive].WithCapacity(rawMesh.primitives.Len())
 		var pi: I64 = 0
 		for pi < rawMesh.primitives.Len() {
 			let prim = rawMesh.primitives[pi]
-			let ctx = meshCtx + ".primitives[" + I64ToString(pi) + "]"
+			let ctx = meshCtx + ".primitives[" + pi.ToString() + "]"
 			if prim.mode < MODE_POINTS || prim.mode > MODE_TRIANGLE_FAN {
-				return .Err(GltfError.New(.Unsupported, ctx + ": unsupported primitive mode " + I64ToString(prim.mode)))
+				return .Err(GltfError.New(.Unsupported, ctx + ": unsupported primitive mode " + prim.mode.ToString()))
 			}
 			match prim.material {
 				.Some(mat) => {
@@ -575,14 +575,14 @@ struct BuiltHierarchy {
 fun BuildHierarchy(rawNodes: List[RawNode], rawScenes: List[RawScene], rawDefaultScene: ?I64, meshCount: I64, limits: Limits) -> BuiltHierarchy ! GltfError {
 	let n = rawNodes.Len()
 	if n > limits.maxNodes {
-		return .Err(GltfError.New(.LimitExceeded, "nodes exceed maxNodes limit of " + I64ToString(limits.maxNodes)))
+		return .Err(GltfError.New(.LimitExceeded, "nodes exceed maxNodes limit of " + limits.maxNodes.ToString()))
 	}
 	var i: I64 = 0
 	for i < n {
 		match rawNodes[i].mesh {
 			.Some(m) => {
 				if m < 0 || m >= meshCount {
-					return .Err(GltfError.New(.OutOfBounds, "nodes[" + I64ToString(i) + "]: mesh index out of range"))
+					return .Err(GltfError.New(.OutOfBounds, "nodes[" + i.ToString() + "]: mesh index out of range"))
 				}
 			}
 			.None => {}
@@ -602,13 +602,13 @@ fun BuildHierarchy(rawNodes: List[RawNode], rawScenes: List[RawScene], rawDefaul
 		for ci < children.Len() {
 			let c = children[ci]
 			if c < 0 || c >= n {
-				return .Err(GltfError.New(.OutOfBounds, "nodes[" + I64ToString(i) + "]: child index out of range"))
+				return .Err(GltfError.New(.OutOfBounds, "nodes[" + i.ToString() + "]: child index out of range"))
 			}
 			if c == i {
-				return .Err(GltfError.New(.InvalidFormat, "nodes[" + I64ToString(i) + "]: node references itself"))
+				return .Err(GltfError.New(.InvalidFormat, "nodes[" + i.ToString() + "]: node references itself"))
 			}
 			if parent[c] != -1 {
-				return .Err(GltfError.New(.InvalidFormat, "nodes[" + I64ToString(i) + "]: node has multiple parents"))
+				return .Err(GltfError.New(.InvalidFormat, "nodes[" + i.ToString() + "]: node has multiple parents"))
 			}
 			parent.Set(c, i)
 			ci += 1
@@ -618,7 +618,7 @@ fun BuildHierarchy(rawNodes: List[RawNode], rawScenes: List[RawScene], rawDefaul
 	let localMats = List[List[F32]].WithCapacity(n)
 	i = 0
 	for i < n {
-		localMats.Push(try NodeLocalMatrix(rawNodes[i], "nodes[" + I64ToString(i) + "]"))
+		localMats.Push(try NodeLocalMatrix(rawNodes[i], "nodes[" + i.ToString() + "]"))
 		i += 1
 	}
 	let depths = List[I64].WithCapacity(n)
@@ -650,7 +650,7 @@ fun BuildHierarchy(rawNodes: List[RawNode], rawScenes: List[RawScene], rawDefaul
 		for ci < children.Len() {
 			let c = children[ci]
 			if depths[u] >= limits.maxDepth {
-				return .Err(GltfError.New(.LimitExceeded, "node hierarchy depth exceeds maxDepth limit of " + I64ToString(limits.maxDepth)))
+				return .Err(GltfError.New(.LimitExceeded, "node hierarchy depth exceeds maxDepth limit of " + limits.maxDepth.ToString()))
 			}
 			depths.Set(c, depths[u] + 1)
 			worlds.Set(c, Mat4Multiply(worlds[u], localMats[c]))
@@ -688,13 +688,13 @@ fun BuildHierarchy(rawNodes: List[RawNode], rawScenes: List[RawScene], rawDefaul
 		for ri < rs.nodes.Len() {
 			let r = rs.nodes[ri]
 			if r < 0 || r >= n {
-				return .Err(GltfError.New(.OutOfBounds, "scenes[" + I64ToString(si) + "]: root node index out of range"))
+				return .Err(GltfError.New(.OutOfBounds, "scenes[" + si.ToString() + "]: root node index out of range"))
 			}
 			if parent[r] >= 0 {
-				return .Err(GltfError.New(.InvalidFormat, "scenes[" + I64ToString(si) + "]: scene root node has a parent"))
+				return .Err(GltfError.New(.InvalidFormat, "scenes[" + si.ToString() + "]: scene root node has a parent"))
 			}
 			if seenRoots[r] {
-				return .Err(GltfError.New(.InvalidFormat, "scenes[" + I64ToString(si) + "]: duplicate scene root node"))
+				return .Err(GltfError.New(.InvalidFormat, "scenes[" + si.ToString() + "]: duplicate scene root node"))
 			}
 			seenRoots.Set(r, true)
 			roots.Push(r)

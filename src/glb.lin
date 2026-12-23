@@ -47,12 +47,12 @@ fun ParseGlb(data: List[U8]) -> GlbContainer ! GltfError {
 	}
 	let version = try GlbReadU32LE(data, 4, "header")
 	if version != GLB_VERSION_2 {
-		return .Err(GltfError.New(.Unsupported, "glb: unsupported container version " + I64ToString(version as I64) + " (expected 2)"))
+		return .Err(GltfError.New(.Unsupported, "glb: unsupported container version " + (version as I64).ToString() + " (expected 2)"))
 	}
 	let declaredU32 = try GlbReadU32LE(data, 8, "header")
 	let declaredLen = declaredU32 as I64
 	if declaredLen != totalBytes {
-		return .Err(GlbParseErr("declared total length " + I64ToString(declaredLen) + " does not match input byte length " + I64ToString(totalBytes)))
+		return .Err(GlbParseErr("declared total length " + declaredLen.ToString() + " does not match input byte length " + totalBytes.ToString()))
 	}
 	var pos: I64 = GLB_HEADER_SIZE
 	var seenJson = false

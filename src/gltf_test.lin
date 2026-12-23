@@ -133,7 +133,7 @@ fun T_ImageDataUri(mime: String, bytes: List[U8]) -> String {
 }
 
 fun T_GltfDataUriDoc(buffer: List[U8], tailJson: String) -> String {
-	"{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":" + I64ToString(buffer.Len()) + ",\"uri\":\"" + T_DataUri(buffer) + "\"}]," + tailJson + "}"
+	"{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":" + buffer.Len().ToString() + ",\"uri\":\"" + T_DataUri(buffer) + "\"}]," + tailJson + "}"
 }
 
 fun T_TrianglePositions() -> List[F32] {
@@ -235,7 +235,7 @@ fun T_AssertF32List(t: ^testing.Test, actual: List[F32], expected: List[F64], la
 	}
 	var i: I64 = 0
 	for i < n {
-		t.Assert(T_Near(actual[i], expected[i]), label + "[" + I64ToString(i) + "] mismatch")
+		t.Assert(T_Near(actual[i], expected[i]), label + "[" + i.ToString() + "] mismatch")
 		i += 1
 	}
 }
@@ -334,7 +334,7 @@ fun T_Loader900(uri: String) -> ?List[U8] {
 }
 
 fun T_GridJson(indexCount: I64, totalBytes: I64) -> String {
-	"{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{\"name\":\"grid\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":10000,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":" + I64ToString(indexCount) + ",\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":120000},{\"buffer\":0,\"byteOffset\":120000,\"byteLength\":" + I64ToString(indexCount * 2) + "}],\"buffers\":[{\"byteLength\":" + I64ToString(totalBytes) + "}]}"
+	"{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{\"name\":\"grid\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":10000,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":" + indexCount.ToString() + ",\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":120000},{\"buffer\":0,\"byteOffset\":120000,\"byteLength\":" + (indexCount * 2).ToString() + "}],\"buffers\":[{\"byteLength\":" + totalBytes.ToString() + "}]}"
 }
 
 fun T_GridBin(width: I64, height: I64) -> List[U8] {

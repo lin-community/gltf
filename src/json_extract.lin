@@ -231,7 +231,7 @@ fun GetF32ArrayField(obj: json.JsonValue, key: String, ctx: String, expectedLen:
 		.Some(v) => {
 			let arr = try ExpectArray(v, ctx + "." + key)
 			if expectedLen > 0 && arr.Len() != expectedLen {
-				return .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must have exactly " + I64ToString(expectedLen) + " elements"))
+				return .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must have exactly " + expectedLen.ToString() + " elements"))
 			}
 			let out: List[F32] = List[F32].WithCapacity(arr.Len())
 			var i: I64 = 0
@@ -298,7 +298,7 @@ fun ExtractScenes(root: json.JsonValue) -> List[RawScene] ! GltfError {
 		.Some(arr) => {
 			var i: I64 = 0
 			for i < arr.Len() {
-				let ctx = "gltf.scenes[" + I64ToString(i) + "]"
+				let ctx = "gltf.scenes[" + i.ToString() + "]"
 				_ = try ExpectObject(arr[i], ctx)
 				let name = match try GetStringField(arr[i], "name", ctx) {
 					.Some(s) => s
@@ -326,11 +326,11 @@ fun ExtractNodes(root: json.JsonValue, limits: Limits) -> List[RawNode] ! GltfEr
 		.None => .Ok(out)
 		.Some(arr) => {
 			if arr.Len() > limits.maxNodes {
-				return .Err(GltfError.New(.LimitExceeded, "gltf.nodes exceeds maxNodes limit of " + I64ToString(limits.maxNodes)))
+				return .Err(GltfError.New(.LimitExceeded, "gltf.nodes exceeds maxNodes limit of " + limits.maxNodes.ToString()))
 			}
 			var i: I64 = 0
 			for i < arr.Len() {
-				let ctx = "gltf.nodes[" + I64ToString(i) + "]"
+				let ctx = "gltf.nodes[" + i.ToString() + "]"
 				_ = try ExpectObject(arr[i], ctx)
 				let name = match try GetStringField(arr[i], "name", ctx) {
 					.Some(s) => s
@@ -413,7 +413,7 @@ fun ExtractMeshes(root: json.JsonValue) -> List[RawMesh] ! GltfError {
 		.Some(arr) => {
 			var i: I64 = 0
 			for i < arr.Len() {
-				let ctx = "gltf.meshes[" + I64ToString(i) + "]"
+				let ctx = "gltf.meshes[" + i.ToString() + "]"
 				_ = try ExpectObject(arr[i], ctx)
 				let name = match try GetStringField(arr[i], "name", ctx) {
 					.Some(s) => s
@@ -430,7 +430,7 @@ fun ExtractMeshes(root: json.JsonValue) -> List[RawMesh] ! GltfError {
 				let prims: List[RawPrimitive] = List[RawPrimitive].WithCapacity(primArr.Len())
 				var k: I64 = 0
 				for k < primArr.Len() {
-					let pctx = ctx + ".primitives[" + I64ToString(k) + "]"
+					let pctx = ctx + ".primitives[" + k.ToString() + "]"
 					prims.Push(try ExtractPrimitive(primArr[k], pctx))
 					k += 1
 				}
@@ -453,7 +453,7 @@ fun ExtractAccessors(root: json.JsonValue) -> List[RawAccessor] ! GltfError {
 		.Some(arr) => {
 			var i: I64 = 0
 			for i < arr.Len() {
-				let ctx = "gltf.accessors[" + I64ToString(i) + "]"
+				let ctx = "gltf.accessors[" + i.ToString() + "]"
 				_ = try ExpectObject(arr[i], ctx)
 				let bufferView = try GetIntField(arr[i], "bufferView", ctx)
 				let byteOffset = match try GetIntField(arr[i], "byteOffset", ctx) {
@@ -498,7 +498,7 @@ fun ExtractBufferViews(root: json.JsonValue) -> List[RawBufferView] ! GltfError 
 		.Some(arr) => {
 			var i: I64 = 0
 			for i < arr.Len() {
-				let ctx = "gltf.bufferViews[" + I64ToString(i) + "]"
+				let ctx = "gltf.bufferViews[" + i.ToString() + "]"
 				_ = try ExpectObject(arr[i], ctx)
 				let buffer = try GetRequiredInt(arr[i], "buffer", ctx)
 				let byteOffset = match try GetIntField(arr[i], "byteOffset", ctx) {
@@ -531,7 +531,7 @@ fun ExtractBuffers(root: json.JsonValue) -> List[RawBuffer] ! GltfError {
 		.Some(arr) => {
 			var i: I64 = 0
 			for i < arr.Len() {
-				let ctx = "gltf.buffers[" + I64ToString(i) + "]"
+				let ctx = "gltf.buffers[" + i.ToString() + "]"
 				_ = try ExpectObject(arr[i], ctx)
 				let uri = try GetStringField(arr[i], "uri", ctx)
 				let byteLength = try GetRequiredInt(arr[i], "byteLength", ctx)
@@ -554,7 +554,7 @@ fun ExtractMaterials(root: json.JsonValue) -> List[RawMaterial] ! GltfError {
 		.Some(arr) => {
 			var i: I64 = 0
 			for i < arr.Len() {
-				let ctx = "gltf.materials[" + I64ToString(i) + "]"
+				let ctx = "gltf.materials[" + i.ToString() + "]"
 				_ = try ExpectObject(arr[i], ctx)
 				let name = match try GetStringField(arr[i], "name", ctx) {
 					.Some(s) => s
@@ -613,7 +613,7 @@ fun ExtractTextures(root: json.JsonValue) -> List[RawTexture] ! GltfError {
 		.Some(arr) => {
 			var i: I64 = 0
 			for i < arr.Len() {
-				let ctx = "gltf.textures[" + I64ToString(i) + "]"
+				let ctx = "gltf.textures[" + i.ToString() + "]"
 				_ = try ExpectObject(arr[i], ctx)
 				let name = match try GetStringField(arr[i], "name", ctx) {
 					.Some(s) => s
@@ -640,7 +640,7 @@ fun ExtractImages(root: json.JsonValue) -> List[RawImage] ! GltfError {
 		.Some(arr) => {
 			var i: I64 = 0
 			for i < arr.Len() {
-				let ctx = "gltf.images[" + I64ToString(i) + "]"
+				let ctx = "gltf.images[" + i.ToString() + "]"
 				_ = try ExpectObject(arr[i], ctx)
 				let name = match try GetStringField(arr[i], "name", ctx) {
 					.Some(s) => s
@@ -678,7 +678,7 @@ fun ExtractSamplerCount(root: json.JsonValue) -> I64 ! GltfError {
 fun JsonParseErrorToGltfError(e: json.JsonError) -> GltfError {
 	match e.kind {
 		.DuplicateKey => GltfError.New(.InvalidFormat, "json: duplicate object key: " + e.ToString())
-		.MaxDepthExceeded => GltfError.New(.LimitExceeded, "json: nesting exceeds depth limit of " + I64ToString(MAX_JSON_DEPTH))
+		.MaxDepthExceeded => GltfError.New(.LimitExceeded, "json: nesting exceeds depth limit of " + MAX_JSON_DEPTH.ToString())
 		_ => JsonParseErr(e.ToString())
 	}
 }

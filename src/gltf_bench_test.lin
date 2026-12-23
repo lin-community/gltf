@@ -22,7 +22,7 @@ fun B_AppendF32LE(out: List[U8], v: F32) {
 
 fun B_GridJson(vertexCount: I64, indexCount: I64, totalBytes: I64) -> String {
 	let posBytes = vertexCount * 12
-	"{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{\"name\":\"grid\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":" + I64ToString(vertexCount) + ",\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":" + I64ToString(indexCount) + ",\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" + I64ToString(posBytes) + "},{\"buffer\":0,\"byteOffset\":" + I64ToString(posBytes) + ",\"byteLength\":" + I64ToString(indexCount * 2) + "}],\"buffers\":[{\"byteLength\":" + I64ToString(totalBytes) + "}]}"
+	"{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{\"name\":\"grid\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":" + vertexCount.ToString() + ",\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":" + indexCount.ToString() + ",\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" + posBytes.ToString() + "},{\"buffer\":0,\"byteOffset\":" + posBytes.ToString() + ",\"byteLength\":" + (indexCount * 2).ToString() + "}],\"buffers\":[{\"byteLength\":" + totalBytes.ToString() + "}]}"
 }
 
 fun B_GridBin(width: I64, height: I64) -> List[U8] {

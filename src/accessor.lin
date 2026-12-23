@@ -42,7 +42,7 @@ fun AccessorErr(kind: GltfErrorKind, msg: String) -> GltfError {
 fun ValidateBufferViews(views: List[RawBufferView], buffers: List[BufferData]) -> Unit ! GltfError {
 	var i: I64 = 0
 	for i < views.Len() {
-		let ctx = "bufferViews[" + I64ToString(i) + "]"
+		let ctx = "bufferViews[" + i.ToString() + "]"
 		let v = views[i]
 		if v.buffer < 0 || v.buffer >= buffers.Len() {
 			return .Err(AccessorErr(.OutOfBounds, ctx + ": buffer index out of range"))
@@ -95,7 +95,7 @@ fun ComputeAccessorLayout(acc: RawAccessor, views: List[RawBufferView], buffers:
 	} else if acc.componentType == COMPONENT_FLOAT {
 		componentSize = 4
 	} else {
-		return .Err(AccessorErr(.Unsupported, ctx + ": unsupported componentType " + I64ToString(acc.componentType)))
+		return .Err(AccessorErr(.Unsupported, ctx + ": unsupported componentType " + acc.componentType.ToString()))
 	}
 	var components: I64 = 0
 	if acc.accessorType == "SCALAR" {
@@ -207,7 +207,7 @@ fun ValidateAllAccessors(accessors: List[RawAccessor], views: List[RawBufferView
 	let out: List[AccessorLayout] = List[AccessorLayout].WithCapacity(accessors.Len())
 	var i: I64 = 0
 	for i < accessors.Len() {
-		let ctx = "accessors[" + I64ToString(i) + "]"
+		let ctx = "accessors[" + i.ToString() + "]"
 		out.Push(try ComputeAccessorLayout(accessors[i], views, buffers, ctx))
 		i += 1
 	}
@@ -476,7 +476,7 @@ fun DecodeAccessorIndices(layout: AccessorLayout, buffers: List[BufferData], ver
 		}
 	}
 	if bad {
-		return .Err(AccessorErr(.OutOfBounds, "indices: index " + I64ToString(badIndex) + " out of vertex range " + I64ToString(vertexCount)))
+		return .Err(AccessorErr(.OutOfBounds, "indices: index " + badIndex.ToString() + " out of vertex range " + vertexCount.ToString()))
 	}
 	.Ok(out)
 }
