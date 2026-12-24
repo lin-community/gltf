@@ -56,9 +56,9 @@ jobs:
             echo "::error::pure package contains FFI/external dependencies"
             exit 1
           fi
-          # All std.json usage must stay isolated in src/json_extract.lin.
-          if grep -RInE 'std\.json|import .*json' src --include='*.lin' --exclude='json_extract.lin' --exclude='*_test.lin'; then
-            echo "::error::std.json usage must be isolated in src/json_extract.lin"
+          # All std.json usage must stay isolated in src/json_{extract,fields,raw}.lin.
+          if grep -RInE 'std\.json|import .*json' src --include='*.lin' --exclude='json_extract.lin' --exclude='json_fields.lin' --exclude='json_raw.lin' --exclude='*_test.lin'; then
+            echo "::error::std.json usage must be isolated in src/json_{extract,fields,raw}.lin"
             exit 1
           fi
 
