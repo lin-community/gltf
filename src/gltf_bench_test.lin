@@ -16,6 +16,7 @@ fun B_AppendU32LE(out: List[U8], v: U32) {
 }
 
 fun B_AppendF32LE(out: List[U8], v: F32) {
+	// SAFETY: F32 and U32 are both 4-byte plain value types; BitCast copies the raw IEEE 754 bit pattern.
 	let bits: U32 = unsafe { mem.BitCast[U32, F32](v) }
 	B_AppendU32LE(out, bits)
 }

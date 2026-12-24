@@ -1,0 +1,179 @@
+//! Strict typed field-access helpers over `std.json` value-type objects.
+
+import std.json
+
+fun JsonParseErr(msg: String) -> GltfError {
+	GltfError.New(.Parse, "json: " + msg)
+}
+
+fun GetField(obj: json.JsonValue, key: String) -> ?json.JsonValue {
+	match obj.Get(key) {
+		.None => .None
+		.Some(v) => match v {
+			.Null => .None
+			_ => .Some(v)
+		}
+	}
+}
+
+fun ExpectObject(v: json.JsonValue, ctx: String) -> Map[String, json.JsonValue] ! GltfError {
+	match v {
+		.Obj(entries) => .Ok(entries)
+		_ => .Err(GltfError.New(.InvalidFormat, ctx + " must be a JSON object"))
+	}
+}
+
+fun ExpectArray(v: json.JsonValue, ctx: String) -> List[json.JsonValue] ! GltfError {
+	match v {
+		.Arr(items) => .Ok(items)
+		_ => .Err(GltfError.New(.InvalidFormat, ctx + " must be a JSON array"))
+	}
+}
+
+fun GetIntField(obj: json.JsonValue, key: String, ctx: String) -> ?I64 ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => match v {
+			.Int(n) => .Ok(.Some(n))
+			_ => .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must be an integer"))
+		}
+	}
+}
+
+fun GetRequiredInt(obj: json.JsonValue, key: String, ctx: String) -> I64 ! GltfError {
+	let opt = try GetIntField(obj, key, ctx)
+	match opt {
+		.Some(n) => .Ok(n)
+		.None => .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " is required"))
+	}
+}
+
+fun GetStringField(obj: json.JsonValue, key: String, ctx: String) -> ?String ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => match v {
+			.Str(s) => .Ok(.Some(s))
+			_ => .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must be a string"))
+		}
+	}
+}
+
+fun GetRequiredString(obj: json.JsonValue, key: String, ctx: String) -> String ! GltfError {
+	let opt = try GetStringField(obj, key, ctx)
+	match opt {
+		.Some(s) => .Ok(s)
+		.None => .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " is required"))
+	}
+}
+
+fun GetBoolField(obj: json.JsonValue, key: String, ctx: String) -> ?Bool ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => match v {
+			.Bool(b) => .Ok(.Some(b))
+			_ => .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must be a boolean"))
+		}
+	}
+}
+
+fun JsonNumberToF32(v: json.JsonValue, ctx: String) -> F32 ! GltfError {
+	match v {
+		.Int(n) => .Ok(n as F32)
+		.Float(f) => {
+			if !(f == f && f <= 3.4028234663852886e38 && f >= -3.4028234663852886e38) {
+				return .Err(GltfError.New(.InvalidFormat, ctx + " must be a finite 32-bit float"))
+			}
+			.Ok(f as F32)
+		}
+		_ => .Err(GltfError.New(.InvalidFormat, ctx + " must be a number"))
+	}
+}
+
+fun GetF32Field(obj: json.JsonValue, key: String, ctx: String) -> ?F32 ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => {
+			let f = try JsonNumberToF32(v, ctx + "." + key)
+			.Ok(.Some(f))
+		}
+	}
+}
+
+fun GetIntArrayField(obj: json.JsonValue, key: String, ctx: String) -> ?List[I64] ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => {
+			let arr = try ExpectArray(v, ctx + "." + key)
+			let out: List[I64] = List[I64].WithCapacity(arr.Len())
+			var i: I64 = 0
+			for i < arr.Len() {
+				match arr[i] {
+					.Int(n) => out.Push(n)
+					_ => return .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must contain only integers"))
+				}
+				i += 1
+			}
+			.Ok(.Some(out))
+		}
+	}
+}
+
+fun GetF32ArrayField(obj: json.JsonValue, key: String, ctx: String, expectedLen: I64) -> ?List[F32] ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => {
+			let arr = try ExpectArray(v, ctx + "." + key)
+			if expectedLen > 0 && arr.Len() != expectedLen {
+				return .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must have exactly " + expectedLen.ToString() + " elements"))
+			}
+			let out: List[F32] = List[F32].WithCapacity(arr.Len())
+			var i: I64 = 0
+			for i < arr.Len() {
+				let f = try JsonNumberToF32(arr[i], ctx + "." + key)
+				out.Push(f)
+				i += 1
+			}
+			.Ok(.Some(out))
+		}
+	}
+}
+
+fun GetStringArrayField(obj: json.JsonValue, key: String, ctx: String) -> ?List[String] ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => {
+			let arr = try ExpectArray(v, ctx + "." + key)
+			let out: List[String] = List[String].WithCapacity(arr.Len())
+			var i: I64 = 0
+			for i < arr.Len() {
+				match arr[i] {
+					.Str(s) => out.Push(s)
+					_ => return .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must contain only strings"))
+				}
+				i += 1
+			}
+			.Ok(.Some(out))
+		}
+	}
+}
+
+fun ExtractOptionalObject(obj: json.JsonValue, key: String, ctx: String) -> ?json.JsonValue ! GltfError {
+	match GetField(obj, key) {
+		.None => .Ok(.None)
+		.Some(v) => {
+			_ = try ExpectObject(v, ctx + "." + key)
+			.Ok(.Some(v))
+		}
+	}
+}
+
+fun GetTextureInfoIndex(obj: json.JsonValue, key: String, ctx: String) -> ?I64 ! GltfError {
+	let tv = try ExtractOptionalObject(obj, key, ctx)
+	match tv {
+		.None => .Ok(.None)
+		.Some(t) => {
+			let idx = try GetRequiredInt(t, "index", ctx + "." + key)
+			.Ok(.Some(idx))
+		}
+	}
+}

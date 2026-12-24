@@ -12,7 +12,7 @@ Pure-Lin, zero-dependency glTF 2.0 / GLB static-mesh loader for the [Lin](https:
 
 ### Positioning
 
-`gltf 0.1.2` is the asset-loader layer for Lin 3D engines, WebGPU renderers, and tools. It is pure Lin (no `std.ffi`, `@Extern`, or `@Link`), has zero package dependencies, compiles on all Lin targets, and returns a deterministic, GPU-agnostic data model that can be uploaded to native WebGPU, browser WebGPU, or a headless test backend.
+`gltf 0.1.4` is the asset-loader layer for Lin 3D engines, WebGPU renderers, and tools. It is pure Lin (no `std.ffi`, `@Extern`, or `@Link`), has zero package dependencies, compiles on all Lin targets, and returns a deterministic, GPU-agnostic data model that can be uploaded to native WebGPU, browser WebGPU, or a headless test backend.
 
 ### Features
 
@@ -25,7 +25,7 @@ Pure-Lin, zero-dependency glTF 2.0 / GLB static-mesh loader for the [Lin](https:
 - **Materials, textures, images**: `pbrMetallicRoughness` (`baseColorFactor`, `metallicFactor`, `roughnessFactor`, `baseColorTexture`), `normalTexture`, `doubleSided`; texture source/sampler index validation; image bytes from `bufferView`, data URI, or external loader callback.
 - **Security budgets**: `Limits` is enabled by default and validated before parsing; all offset/length/stride arithmetic is overflow-checked; large counts and bytes are rejected with structured errors instead of panicking or allocating unbounded data.
 - **Structured errors**: `GltfError { kind, message }` with `GltfErrorKind` (`Parse`, `InvalidFormat`, `OutOfBounds`, `Unsupported`, `LimitExceeded`, `Io`) and `ToString()`.
-- **Localized value-type JSON dependency**: all `std.json` parsing and JSON field extraction live only in `src/json_extract.lin` and use the Lin 0.20.0 value-type `JsonValue.Obj(Map[String, JsonValue])` API with strict duplicate-key rejection and a 128-level nesting cap.
+- **Localized value-type JSON dependency**: all `std.json` parsing and JSON field extraction live only in `src/json_fields.lin` and `src/json_extract.lin` and use the value-type `JsonValue.Obj(Map[String, JsonValue])` API with strict duplicate-key rejection and a 128-level nesting cap.
 
 ### Installation
 
@@ -33,7 +33,7 @@ Add the package to `lin.toml`:
 
 ```toml
 [dependencies]
-"lin-community/gltf" = "0.1.2"
+"lin-community/gltf" = "0.1.4"
 ```
 
 Then fetch and build:
@@ -100,7 +100,7 @@ For format-specific entry points, use `LoadGlb`, `LoadGltf`, `LoadGltfWithLoader
 - `LoadGlb(data: List[U8], limits: Limits) -> GltfAsset ! GltfError` — GLB only.
 - `LoadGltf(data: List[U8], limits: Limits) -> GltfAsset ! GltfError` — JSON `.gltf` only, no external loader.
 - `LoadGltfWithLoader(data: List[U8], loader: (String) -> ?List[U8], limits: Limits) -> GltfAsset ! GltfError` — JSON `.gltf` with external loader.
-- `Version() -> String` — returns `"0.1.2"`.
+- `Version() -> String` — returns `"0.1.4"`.
 
 #### Output model
 
@@ -167,7 +167,7 @@ lin test --no-cache .
 lin test --no-cache --race .
 ```
 
-The package contains no `std.ffi` / `@Extern` / `@Link`, no path dependencies, and only uses `std`/`core`. All `std.json` usage is confined to `src/json_extract.lin`.
+The package contains no `std.ffi` / `@Extern` / `@Link`, no path dependencies, and only uses `std`/`core`. All `std.json` usage is confined to `src/json_fields.lin` and `src/json_extract.lin`.
 
 ### License
 

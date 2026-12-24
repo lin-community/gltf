@@ -234,8 +234,10 @@ fun DecodeAccessorFloat(layout: AccessorLayout, buffers: List[BufferData], ctx: 
 	let out = List[F32].WithCapacity(total)
 	if total == 0 { return .Ok(out) }
 	if layout.bufferIndex < 0 {
+		// SAFETY: out was allocated with WithCapacity(total) and every element [0..total) is written below before returning.
 		unsafe out.SetLen(total)
 		fixed (out) {
+			// SAFETY: out is pinned by fixed(out) with length total; loop writes strictly to op[0..total).
 			unsafe {
 				let op = out.AsPtr()
 				var i: I64 = 0
@@ -271,10 +273,12 @@ fun DecodeAccessorFloat(layout: AccessorLayout, buffers: List[BufferData], ctx: 
 	if lastEnd > data.Len() {
 		return .Err(AccessorErr(.OutOfBounds, ctx + ": component read out of bounds"))
 	}
+	// SAFETY: out was allocated with WithCapacity(total); every element [0..total) is written before returning .Ok(out), and on .Err out is dropped without being exposed.
 	unsafe out.SetLen(total)
 	let components = layout.components
 	let normalized = layout.normalized
 	fixed (data, out) {
+		// SAFETY: data and out are pinned by fixed(data, out); lastEnd <= data.Len() was checked above with overflow-safe arithmetic, so all dp[...] reads and op[0..total) writes are in bounds, and BitCast[F32, U32] is total for all 32-bit patterns.
 		unsafe {
 			let dp = data.AsPtr()
 			let op = out.AsPtr()
@@ -392,8 +396,10 @@ fun DecodeAccessorIndices(layout: AccessorLayout, buffers: List[BufferData], ver
 		if vertexCount <= 0 {
 			return .Err(AccessorErr(.OutOfBounds, "indices: index 0 out of vertex range"))
 		}
+		// SAFETY: out was allocated with WithCapacity(layout.count) and every element [0..layout.count) is written below before returning.
 		unsafe out.SetLen(layout.count)
 		fixed (out) {
+			// SAFETY: out is pinned by fixed(out) with length layout.count; loop writes strictly to op[0..layout.count).
 			unsafe {
 				let op = out.AsPtr()
 				var z: I64 = 0
@@ -425,10 +431,12 @@ fun DecodeAccessorIndices(layout: AccessorLayout, buffers: List[BufferData], ver
 	if lastEnd > data.Len() {
 		return .Err(AccessorErr(.OutOfBounds, "indices: component read out of bounds"))
 	}
+	// SAFETY: out was allocated with WithCapacity(layout.count); every element is written before returning .Ok(out), and on bad index .Err is returned without exposing out.
 	unsafe out.SetLen(layout.count)
 	var bad = false
 	var badIndex: I64 = -1
 	fixed (data, out) {
+		// SAFETY: data and out are pinned by fixed(data, out); lastEnd <= data.Len() was checked above with overflow-safe arithmetic, so all dp[...] reads and op[0..layout.count) writes are in bounds.
 		unsafe {
 			let dp = data.AsPtr()
 			let op = out.AsPtr()

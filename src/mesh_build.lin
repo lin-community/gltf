@@ -1,0 +1,204 @@
+//! Mesh primitive validation and accessor-to-vertex/index decoding for glTF.
+
+const MAX_U32_AS_I64: I64 = 4294967295
+
+fun ValidateAttributeSemantic(semantic: String, layout: AccessorLayout, ctx: String) -> Unit ! GltfError {
+	if semantic == "POSITION" {
+		if layout.componentType != COMPONENT_FLOAT || layout.components != 3 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": POSITION must be FLOAT VEC3"))
+		}
+		return .Ok(.())
+	}
+	if semantic == "NORMAL" {
+		if layout.componentType != COMPONENT_FLOAT || layout.components != 3 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": NORMAL must be FLOAT VEC3"))
+		}
+		return .Ok(.())
+	}
+	if semantic == "TANGENT" {
+		if layout.componentType != COMPONENT_FLOAT || layout.components != 4 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": TANGENT must be FLOAT VEC4"))
+		}
+		return .Ok(.())
+	}
+	if semantic.StartsWith("TEXCOORD_") {
+		if layout.components != 2 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be VEC2"))
+		}
+		if layout.componentType == COMPONENT_FLOAT { return .Ok(.()) }
+		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) && layout.normalized {
+			return .Ok(.())
+		}
+		return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be FLOAT or normalized unsigned integer VEC2"))
+	}
+	if semantic.StartsWith("COLOR_") {
+		if layout.components != 3 && layout.components != 4 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be VEC3 or VEC4"))
+		}
+		if layout.componentType == COMPONENT_FLOAT { return .Ok(.()) }
+		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) && layout.normalized {
+			return .Ok(.())
+		}
+		return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " has invalid component type"))
+	}
+	if semantic.StartsWith("WEIGHTS_") {
+		if layout.components != 4 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be VEC4"))
+		}
+		if layout.componentType == COMPONENT_FLOAT { return .Ok(.()) }
+		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) && layout.normalized {
+			return .Ok(.())
+		}
+		return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " has invalid component type"))
+	}
+	if semantic.StartsWith("JOINTS_") {
+		if layout.components != 4 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be VEC4"))
+		}
+		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) && !layout.normalized {
+			return .Ok(.())
+		}
+		return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be unnormalized UNSIGNED_BYTE/UNSIGNED_SHORT VEC4"))
+	}
+	.Ok(.())
+}
+
+fun BuildMeshes(rawMeshes: List[RawMesh], rawAccessors: List[RawAccessor], rawViews: List[RawBufferView], buffers: List[BufferData], materialCount: I64, var budget: Budget) -> List[GltfMesh] ! GltfError {
+	let layouts = try ValidateAllAccessors(rawAccessors, rawViews, buffers)
+	let outMeshes = List[GltfMesh].WithCapacity(rawMeshes.Len())
+	var mi: I64 = 0
+	for mi < rawMeshes.Len() {
+		let rawMesh = rawMeshes[mi]
+		let meshCtx = "meshes[" + mi.ToString() + "]"
+		let outPrims = List[GltfPrimitive].WithCapacity(rawMesh.primitives.Len())
+		var pi: I64 = 0
+		for pi < rawMesh.primitives.Len() {
+			let prim = rawMesh.primitives[pi]
+			let ctx = meshCtx + ".primitives[" + pi.ToString() + "]"
+			if prim.mode < MODE_POINTS || prim.mode > MODE_TRIANGLE_FAN {
+				return .Err(GltfError.New(.Unsupported, ctx + ": unsupported primitive mode " + prim.mode.ToString()))
+			}
+			match prim.material {
+				.Some(mat) => {
+					if mat < 0 || mat >= materialCount {
+						return .Err(GltfError.New(.OutOfBounds, ctx + ": material index out of range"))
+					}
+				}
+				.None => {}
+			}
+			if prim.attributes.Len() == 0 {
+				return .Err(GltfError.New(.InvalidFormat, ctx + ": attributes must not be empty"))
+			}
+			var posAccessor: I64 = -1
+			var ai: I64 = 0
+			for ai < prim.attributes.Len() {
+				let a = prim.attributes[ai]
+				if a.accessor < 0 || a.accessor >= layouts.Len() {
+					return .Err(GltfError.New(.OutOfBounds, ctx + ": attribute " + a.semantic + " accessor index out of range"))
+				}
+				if a.semantic == "POSITION" {
+					posAccessor = a.accessor
+				}
+				ai += 1
+			}
+			if posAccessor < 0 {
+				return .Err(GltfError.New(.InvalidFormat, ctx + ": POSITION attribute is required"))
+			}
+			let posLayout = layouts[posAccessor]
+			try ValidateAttributeSemantic("POSITION", posLayout, ctx)
+			let vertexCount = posLayout.count
+			if vertexCount <= 0 {
+				return .Err(GltfError.New(.InvalidFormat, ctx + ": POSITION accessor count must be > 0"))
+			}
+			if vertexCount > MAX_U32_AS_I64 {
+				return .Err(GltfError.New(.LimitExceeded, ctx + ": vertex count exceeds U32 index range"))
+			}
+			ai = 0
+			for ai < prim.attributes.Len() {
+				let a = prim.attributes[ai]
+				let l = layouts[a.accessor]
+				if l.count != vertexCount {
+					return .Err(GltfError.New(.InvalidFormat, ctx + ": attribute " + a.semantic + " count does not match POSITION count"))
+				}
+				try ValidateAttributeSemantic(a.semantic, l, ctx + ".attributes." + a.semantic)
+				ai += 1
+			}
+			try budget.ChargeVertices(vertexCount)
+			let attrsOut = List[GltfAttribute].WithCapacity(prim.attributes.Len())
+			var positions: List[F32] = []
+			var normals: List[F32] = []
+			var texCoords: List[F32] = []
+			ai = 0
+			for ai < prim.attributes.Len() {
+				let a = prim.attributes[ai]
+				let l = layouts[a.accessor]
+				let values = try DecodeAccessorFloat(l, buffers, ctx + ".attributes." + a.semantic, var budget)
+				if a.semantic == "POSITION" {
+					positions = values
+				} else if a.semantic == "NORMAL" {
+					normals = values
+				} else if a.semantic == "TEXCOORD_0" {
+					texCoords = values
+				}
+				attrsOut.Push(GltfAttribute{ semantic: a.semantic; componentCount: l.components; values: values })
+				ai += 1
+			}
+			var indices: List[U32] = []
+			var indexed = false
+			match prim.indices {
+				.Some(idxAcc) => {
+					if idxAcc < 0 || idxAcc >= layouts.Len() {
+						return .Err(GltfError.New(.OutOfBounds, ctx + ": indices accessor index out of range"))
+					}
+					let il = layouts[idxAcc]
+					if il.components != 1 {
+						return .Err(GltfError.New(.InvalidFormat, ctx + ": indices accessor must be SCALAR"))
+					}
+					if il.componentType != COMPONENT_UNSIGNED_BYTE && il.componentType != COMPONENT_UNSIGNED_SHORT && il.componentType != COMPONENT_UNSIGNED_INT {
+						return .Err(GltfError.New(.Unsupported, ctx + ": indices componentType must be UNSIGNED_BYTE/UNSIGNED_SHORT/UNSIGNED_INT"))
+					}
+					if il.normalized {
+						return .Err(GltfError.New(.InvalidFormat, ctx + ": indices accessor must not be normalized"))
+					}
+					if il.count <= 0 {
+						return .Err(GltfError.New(.InvalidFormat, ctx + ": indices accessor count must be > 0"))
+					}
+					try budget.ChargeIndices(il.count)
+					indices = try DecodeAccessorIndices(il, buffers, vertexCount, var budget)
+					indexed = true
+				}
+				.None => {
+					try budget.ChargeIndices(vertexCount)
+					let generatedBytes = match SafeMulNonNeg(vertexCount, 4) {
+						.Some(n) => n
+						.None => return .Err(GltfError.New(.LimitExceeded, ctx + ": generated index bytes overflow"))
+					}
+					try budget.ChargeDecodedBytes(generatedBytes, ctx + ": generated indices")
+					let generated = List[U32].WithCapacity(vertexCount)
+					var z: I64 = 0
+					for z < vertexCount {
+						generated.Push(z as U32)
+						z += 1
+					}
+					indices = generated
+					indexed = false
+				}
+			}
+			outPrims.Push(GltfPrimitive{
+				attributes: attrsOut
+				positions: positions
+				normals: normals
+				texCoords: texCoords
+				indices: indices
+				vertexCount: vertexCount
+				indexed: indexed
+				mode: prim.mode
+				material: prim.material
+			})
+			pi += 1
+		}
+		outMeshes.Push(GltfMesh{ name: rawMesh.name; primitives: outPrims })
+		mi += 1
+	}
+	.Ok(outMeshes)
+}

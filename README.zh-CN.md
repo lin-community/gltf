@@ -10,7 +10,7 @@
 
 ### 定位
 
-`gltf 0.1.2` 是 Lin 3D 引擎、WebGPU 渲染器与工具链的资产加载层。它 100% 纯 Lin（无 `std.ffi` / `@Extern` / `@Link`）、零第三方依赖、可编译到全部 Lin 目标平台，并输出确定性的 GPU 无关数据模型，可直接用于原生 WebGPU、浏览器 WebGPU 或无头测试后端。
+`gltf 0.1.4` 是 Lin 3D 引擎、WebGPU 渲染器与工具链的资产加载层。它 100% 纯 Lin（无 `std.ffi` / `@Extern` / `@Link`）、零第三方依赖、可编译到全部 Lin 目标平台，并输出确定性的 GPU 无关数据模型，可直接用于原生 WebGPU、浏览器 WebGPU 或无头测试后端。
 
 ### 特性
 
@@ -23,7 +23,7 @@
 - **材质、纹理与图像**：`pbrMetallicRoughness`（`baseColorFactor`、`metallicFactor`、`roughnessFactor`、`baseColorTexture`）、`normalTexture`、`doubleSided`；校验纹理 source/sampler 索引；图像字节可来自 `bufferView`、data URI 或外部回调。
 - **安全上限**：`Limits` 默认启用并在解析前校验；所有偏移/长度/步长运算均防溢出；超限时返回结构化错误，不 panic、不无限分配。
 - **结构化错误**：`GltfError { kind, message }`、`GltfErrorKind`（`Parse` / `InvalidFormat` / `OutOfBounds` / `Unsupported` / `LimitExceeded` / `Io`）与 `ToString()`。
-- **值类型 JSON 依赖隔离**：所有 `std.json` 解析与 JSON 字段提取仅位于 `src/json_extract.lin`，使用 Lin 0.20.0 值类型 `JsonValue.Obj(Map[String, JsonValue])` API，默认拒绝重复对象键并限制 128 层嵌套。
+- **值类型 JSON 依赖隔离**：所有 `std.json` 解析与 JSON 字段提取仅位于 `src/json_fields.lin` 与 `src/json_extract.lin`，使用值类型 `JsonValue.Obj(Map[String, JsonValue])` API，默认拒绝重复对象键并限制 128 层嵌套。
 
 ### 安装
 
@@ -31,7 +31,7 @@
 
 ```toml
 [dependencies]
-"lin-community/gltf" = "0.1.2"
+"lin-community/gltf" = "0.1.4"
 ```
 
 然后拉取依赖并构建：
@@ -98,7 +98,7 @@ fun LoadWithExternalResources(modelBytes: List[U8]) -> Unit {
 - `LoadGlb(data: List[U8], limits: Limits) -> GltfAsset ! GltfError` — 仅加载 GLB。
 - `LoadGltf(data: List[U8], limits: Limits) -> GltfAsset ! GltfError` — 仅加载 JSON `.gltf`，无外部加载器。
 - `LoadGltfWithLoader(data: List[U8], loader: (String) -> ?List[U8], limits: Limits) -> GltfAsset ! GltfError` — 仅加载 JSON `.gltf`，带外部加载器。
-- `Version() -> String` — 返回 `"0.1.2"`。
+- `Version() -> String` — 返回 `"0.1.4"`。
 
 #### 输出模型
 
@@ -165,7 +165,7 @@ lin test --no-cache .
 lin test --no-cache --race .
 ```
 
-本包不包含 `std.ffi` / `@Extern` / `@Link`、无路径依赖，仅使用 `std`/`core`；所有 `std.json` 使用均限制在 `src/json_extract.lin`。
+本包不包含 `std.ffi` / `@Extern` / `@Link`、无路径依赖，仅使用 `std`/`core`；所有 `std.json` 使用均限制在 `src/json_fields.lin` 与 `src/json_extract.lin`。
 
 ### 许可证
 

@@ -1,0 +1,93 @@
+//! Raw intermediate structs populated strictly from glTF JSON fields.
+
+struct RawAttr {
+	semantic: String
+	accessor: I64
+}
+
+struct RawPrimitive {
+	attributes: List[RawAttr]
+	indices: ?I64
+	material: ?I64
+	mode: I64
+}
+
+struct RawMesh {
+	name: String
+	primitives: List[RawPrimitive]
+}
+
+struct RawNode {
+	name: String
+	children: List[I64]
+	mesh: ?I64
+	matrix: ?List[F32]
+	translation: ?List[F32]
+	rotation: ?List[F32]
+	scale: ?List[F32]
+}
+
+struct RawScene {
+	name: String
+	nodes: List[I64]
+}
+
+struct RawAccessor {
+	bufferView: ?I64
+	byteOffset: I64
+	componentType: I64
+	normalized: Bool
+	count: I64
+	accessorType: String
+	sparse: Bool
+}
+
+struct RawBufferView {
+	buffer: I64
+	byteOffset: I64
+	byteLength: I64
+	byteStride: ?I64
+}
+
+struct RawBuffer {
+	uri: ?String
+	byteLength: I64
+}
+
+struct RawMaterial {
+	name: String
+	baseColorFactor: List[F32]
+	metallicFactor: F32
+	roughnessFactor: F32
+	baseColorTexture: ?I64
+	normalTexture: ?I64
+	doubleSided: Bool
+}
+
+struct RawTexture {
+	name: String
+	source: ?I64
+	sampler: ?I64
+}
+
+struct RawImage {
+	name: String
+	uri: ?String
+	bufferView: ?I64
+	mimeType: String
+}
+
+struct RawGltf {
+	scenes: List[RawScene]
+	defaultScene: ?I64
+	nodes: List[RawNode]
+	meshes: List[RawMesh]
+	accessors: List[RawAccessor]
+	bufferViews: List[RawBufferView]
+	buffers: List[RawBuffer]
+	materials: List[RawMaterial]
+	textures: List[RawTexture]
+	images: List[RawImage]
+	requiredExtensions: List[String]
+	samplerCount: I64
+}

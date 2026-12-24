@@ -19,6 +19,7 @@ fun T_AppendU32LE(out: List[U8], v: U32) {
 }
 
 fun T_AppendF32LE(out: List[U8], v: F32) {
+	// SAFETY: F32 and U32 are both 4-byte plain value types; BitCast copies the raw IEEE 754 bit pattern.
 	let bits: U32 = unsafe { mem.BitCast[U32, F32](v) }
 	T_AppendU32LE(out, bits)
 }
@@ -869,8 +870,8 @@ fun TestLimitsDefaultsAndValidation(t: ^testing.Test) {
 		.Ok(_) => {}
 		.Err(e) => t.Fail("custom limits should validate: " + e.ToString())
 	}
-	t.Equal(Version(), "0.1.2")
-	t.Equal(VERSION, "0.1.2")
+	t.Equal(Version(), "0.1.4")
+	t.Equal(VERSION, "0.1.4")
 	T_ExpectUnitErr(t, "maxBytes 0", Limits{ maxBytes: 0 }.Validate(), .InvalidFormat)
 	T_ExpectUnitErr(t, "maxBytes negative", Limits{ maxBytes: -1 }.Validate(), .InvalidFormat)
 	T_ExpectUnitErr(t, "maxNodes 0", Limits{ maxNodes: 0 }.Validate(), .InvalidFormat)
