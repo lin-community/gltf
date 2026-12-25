@@ -1,0 +1,308 @@
+//! Keyframe interpolation (`STEP`, `LINEAR`, `CUBICSPLINE`), shortest-arc
+//! quaternion Slerp, TRS matrix composition, and pointer-based 4x4 multiply.
+
+import core.math
+
+@NoGC
+fun FindKeyframeSegment(inputs: List[F32], timeSec: F64) -> I64 {
+	let n = inputs.Len()
+	if n <= 1 || timeSec <= inputs[0] as F64 {
+		return 0
+	}
+	if timeSec >= inputs[n - 1] as F64 {
+		return n - 1
+	}
+	var lo: I64 = 0
+	var hi: I64 = n - 1
+	for lo + 1 < hi {
+		let mid = lo + (hi - lo) / 2
+		if inputs[mid] as F64 <= timeSec {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	lo
+}
+
+@NoGC
+fun NormalizeQuat4(q: Array[F32, 4]) -> Array[F32, 4] {
+	let x = q[0] as F64
+	let y = q[1] as F64
+	let z = q[2] as F64
+	let w = q[3] as F64
+	let len = math.Sqrt(x * x + y * y + z * z + w * w)
+	if !(len > 1e-12) {
+		return [0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32]
+	}
+	let inv = 1.0 / len
+	[(x * inv) as F32, (y * inv) as F32, (z * inv) as F32, (w * inv) as F32]
+}
+
+@NoGC
+fun SlerpQuat4(a: Array[F32, 4], b: Array[F32, 4], u: F64) -> Array[F32, 4] {
+	let an = NormalizeQuat4(a)
+	let bn = NormalizeQuat4(b)
+	let ax = an[0] as F64
+	let ay = an[1] as F64
+	let az = an[2] as F64
+	let aw = an[3] as F64
+	var bx = bn[0] as F64
+	var by = bn[1] as F64
+	var bz = bn[2] as F64
+	var bw = bn[3] as F64
+	var dot = ax * bx + ay * by + az * bz + aw * bw
+	if dot < 0.0 {
+		dot = -dot
+		bx = -bx
+		by = -by
+		bz = -bz
+		bw = -bw
+	}
+	if dot > 0.9995 {
+		return NormalizeQuat4([
+			(ax + (bx - ax) * u) as F32, (ay + (by - ay) * u) as F32, (az + (bz - az) * u) as F32,
+			(aw + (bw - aw) * u) as F32
+		])
+	}
+	if dot > 1.0 {
+		dot = 1.0
+	}
+	let theta = math.Acos(dot)
+	let sinTheta = math.Sin(theta)
+	if !(sinTheta > 1e-12) {
+		return an
+	}
+	let w0 = math.Sin((1.0 - u) * theta) / sinTheta
+	let w1 = math.Sin(u * theta) / sinTheta
+	NormalizeQuat4([
+		(ax * w0 + bx * w1) as F32, (ay * w0 + by * w1) as F32, (az * w0 + bz * w1) as F32,
+		(aw * w0 + bw * w1) as F32
+	])
+}
+
+@NoGC
+fun EvalSamplerVec3(sampler: GltfAnimSampler, timeSec: F64) -> Array[F32, 3] {
+	let inputs = sampler.inputs
+	let outputs = sampler.outputs
+	let n = inputs.Len()
+	if n == 0 || outputs.Len() < 3 {
+		return [0.0 as F32, 0.0 as F32, 0.0 as F32]
+	}
+	let stride: I64 = match sampler.interpolation {
+		.CubicSpline => 9
+		_ => 3
+	}
+	let valOff: I64 = match sampler.interpolation {
+		.CubicSpline => 3
+		_ => 0
+	}
+	if n == 1 || timeSec <= inputs[0] as F64 {
+		return [outputs[valOff], outputs[valOff + 1], outputs[valOff + 2]]
+	}
+	if timeSec >= inputs[n - 1] as F64 {
+		let base = (n - 1) * stride + valOff
+		return [outputs[base], outputs[base + 1], outputs[base + 2]]
+	}
+	let k0 = FindKeyframeSegment(inputs, timeSec)
+	let b0 = k0 * stride
+	match sampler.interpolation {
+		.Step => [outputs[b0], outputs[b0 + 1], outputs[b0 + 2]]
+		.Linear => {
+			let t0 = inputs[k0] as F64
+			let t1 = inputs[k0 + 1] as F64
+			let dt = t1 - t0
+			if !(dt > 0.0) {
+				return [outputs[b0], outputs[b0 + 1], outputs[b0 + 2]]
+			}
+			var u = (timeSec - t0) / dt
+			if u < 0.0 {
+				u = 0.0
+			} else if u > 1.0 {
+				u = 1.0
+			}
+			let b1 = (k0 + 1) * stride
+			let x = outputs[b0] as F64 + (outputs[b1] as F64 - outputs[b0] as F64) * u
+			let y = outputs[b0 + 1] as F64 + (outputs[b1 + 1] as F64 - outputs[b0 + 1] as F64) * u
+			let z = outputs[b0 + 2] as F64 + (outputs[b1 + 2] as F64 - outputs[b0 + 2] as F64) * u
+			[x as F32, y as F32, z as F32]
+		}
+		.CubicSpline => {
+			let t0 = inputs[k0] as F64
+			let t1 = inputs[k0 + 1] as F64
+			let dt = t1 - t0
+			if !(dt > 0.0) {
+				return [outputs[b0 + 3], outputs[b0 + 4], outputs[b0 + 5]]
+			}
+			var s = (timeSec - t0) / dt
+			if s < 0.0 {
+				s = 0.0
+			} else if s > 1.0 {
+				s = 1.0
+			}
+			let s2 = s * s
+			let s3 = s2 * s
+			let h00 = 2.0 * s3 - 3.0 * s2 + 1.0
+			let h10 = s3 - 2.0 * s2 + s
+			let h01 = -2.0 * s3 + 3.0 * s2
+			let h11 = s3 - s2
+			let b1 = (k0 + 1) * 9
+			let x = h00 * outputs[b0 + 3] as F64 + h10 * (dt * outputs[b0 + 6] as F64) +
+				h01 * outputs[b1 + 3] as F64 + h11 * (dt * outputs[b1] as F64)
+			let y = h00 * outputs[b0 + 4] as F64 + h10 * (dt * outputs[b0 + 7] as F64) +
+				h01 * outputs[b1 + 4] as F64 + h11 * (dt * outputs[b1 + 1] as F64)
+			let z = h00 * outputs[b0 + 5] as F64 + h10 * (dt * outputs[b0 + 8] as F64) +
+				h01 * outputs[b1 + 5] as F64 + h11 * (dt * outputs[b1 + 2] as F64)
+			[x as F32, y as F32, z as F32]
+		}
+	}
+}
+
+@NoGC
+fun EvalSamplerQuat(sampler: GltfAnimSampler, timeSec: F64) -> Array[F32, 4] {
+	let inputs = sampler.inputs
+	let outputs = sampler.outputs
+	let n = inputs.Len()
+	if n == 0 || outputs.Len() < 4 {
+		return [0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32]
+	}
+	let stride: I64 = match sampler.interpolation {
+		.CubicSpline => 12
+		_ => 4
+	}
+	let valOff: I64 = match sampler.interpolation {
+		.CubicSpline => 4
+		_ => 0
+	}
+	if n == 1 || timeSec <= inputs[0] as F64 {
+		return NormalizeQuat4([outputs[valOff], outputs[valOff + 1], outputs[valOff + 2], outputs[valOff + 3]])
+	}
+	if timeSec >= inputs[n - 1] as F64 {
+		let base = (n - 1) * stride + valOff
+		return NormalizeQuat4([outputs[base], outputs[base + 1], outputs[base + 2], outputs[base + 3]])
+	}
+	let k0 = FindKeyframeSegment(inputs, timeSec)
+	let b0 = k0 * stride
+	match sampler.interpolation {
+		.Step => NormalizeQuat4([outputs[b0], outputs[b0 + 1], outputs[b0 + 2], outputs[b0 + 3]])
+		.Linear => {
+			let t0 = inputs[k0] as F64
+			let t1 = inputs[k0 + 1] as F64
+			let dt = t1 - t0
+			if !(dt > 0.0) {
+				return NormalizeQuat4([outputs[b0], outputs[b0 + 1], outputs[b0 + 2], outputs[b0 + 3]])
+			}
+			var u = (timeSec - t0) / dt
+			if u < 0.0 {
+				u = 0.0
+			} else if u > 1.0 {
+				u = 1.0
+			}
+			let b1 = (k0 + 1) * stride
+			let qa: Array[F32, 4] = [outputs[b0], outputs[b0 + 1], outputs[b0 + 2], outputs[b0 + 3]]
+			let qb: Array[F32, 4] = [outputs[b1], outputs[b1 + 1], outputs[b1 + 2], outputs[b1 + 3]]
+			SlerpQuat4(qa, qb, u)
+		}
+		.CubicSpline => {
+			let t0 = inputs[k0] as F64
+			let t1 = inputs[k0 + 1] as F64
+			let dt = t1 - t0
+			if !(dt > 0.0) {
+				return NormalizeQuat4([outputs[b0 + 4], outputs[b0 + 5], outputs[b0 + 6], outputs[b0 + 7]])
+			}
+			var s = (timeSec - t0) / dt
+			if s < 0.0 {
+				s = 0.0
+			} else if s > 1.0 {
+				s = 1.0
+			}
+			let s2 = s * s
+			let s3 = s2 * s
+			let h00 = 2.0 * s3 - 3.0 * s2 + 1.0
+			let h10 = s3 - 2.0 * s2 + s
+			let h01 = -2.0 * s3 + 3.0 * s2
+			let h11 = s3 - s2
+			let b1 = (k0 + 1) * 12
+			let x = h00 * outputs[b0 + 4] as F64 + h10 * (dt * outputs[b0 + 8] as F64) +
+				h01 * outputs[b1 + 4] as F64 + h11 * (dt * outputs[b1] as F64)
+			let y = h00 * outputs[b0 + 5] as F64 + h10 * (dt * outputs[b0 + 9] as F64) +
+				h01 * outputs[b1 + 5] as F64 + h11 * (dt * outputs[b1 + 1] as F64)
+			let z = h00 * outputs[b0 + 6] as F64 + h10 * (dt * outputs[b0 + 10] as F64) +
+				h01 * outputs[b1 + 6] as F64 + h11 * (dt * outputs[b1 + 2] as F64)
+			let w = h00 * outputs[b0 + 7] as F64 + h10 * (dt * outputs[b0 + 11] as F64) +
+				h01 * outputs[b1 + 7] as F64 + h11 * (dt * outputs[b1 + 3] as F64)
+			NormalizeQuat4([x as F32, y as F32, z as F32, w as F32])
+		}
+	}
+}
+
+@NoGC
+fun ComposeTrsMat4(
+	tx: F32,
+	ty: F32,
+	tz: F32,
+	rx: F32,
+	ry: F32,
+	rz: F32,
+	rw: F32,
+	sx: F32,
+	sy: F32,
+	sz: F32
+) -> Array[F32, 16] {
+	let q = NormalizeQuat4([rx, ry, rz, rw])
+	let nx = q[0] as F64
+	let ny = q[1] as F64
+	let nz = q[2] as F64
+	let nw = q[3] as F64
+	let xx = nx * nx
+	let yy = ny * ny
+	let zz = nz * nz
+	let xy = nx * ny
+	let xz = nx * nz
+	let yz = ny * nz
+	let wx = nw * nx
+	let wy = nw * ny
+	let wz = nw * nz
+	let sxd = sx as F64
+	let syd = sy as F64
+	let szd = sz as F64
+	[
+		((1.0 - 2.0 * (yy + zz)) * sxd) as F32,
+		(2.0 * (xy + wz) * sxd) as F32,
+		(2.0 * (xz - wy) * sxd) as F32,
+		0.0 as F32,
+		(2.0 * (xy - wz) * syd) as F32,
+		((1.0 - 2.0 * (xx + zz)) * syd) as F32,
+		(2.0 * (yz + wx) * syd) as F32,
+		0.0 as F32,
+		(2.0 * (xz + wy) * szd) as F32,
+		(2.0 * (yz - wx) * szd) as F32,
+		((1.0 - 2.0 * (xx + yy)) * szd) as F32,
+		0.0 as F32,
+		tx,
+		ty,
+		tz,
+		1.0 as F32
+	]
+}
+
+@NoGC
+fun Mat4MulPtrs(ap: *F32, bp: *F32, op: *F32) {
+	var col: I64 = 0
+	for col < 4 {
+		let bc = col * 4
+		// SAFETY: caller guarantees ap, bp, and op each address at least 16 valid F32 elements (col in 0..4, row in 0..4).
+		unsafe {
+			let b0 = bp[bc] as F64
+			let b1 = bp[bc + 1] as F64
+			let b2 = bp[bc + 2] as F64
+			let b3 = bp[bc + 3] as F64
+			var row: I64 = 0
+			for row < 4 {
+				op[bc + row] = (ap[row] as F64 * b0 + ap[4 + row] as F64 * b1 + ap[8 + row] as F64 * b2 + ap[12 + row] as F64 * b3) as F32
+				row += 1
+			}
+		}
+		col += 1
+	}
+}

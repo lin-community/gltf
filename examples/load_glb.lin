@@ -2,20 +2,23 @@ import gltf
 
 fun AppendU16LE(out: List[U8], v: U16) {
 	out.Push((v & 255u16) as U8)
-	out.Push((v >> 8 & 255u16) as U8)
+	out.Push(((v >> 8) & 255u16) as U8)
 }
 
 fun AppendU32LE(out: List[U8], v: U32) {
 	out.Push((v & 255u32) as U8)
-	out.Push((v >> 8 & 255u32) as U8)
-	out.Push((v >> 16 & 255u32) as U8)
-	out.Push((v >> 24 & 255u32) as U8)
+	out.Push(((v >> 8) & 255u32) as U8)
+	out.Push(((v >> 16) & 255u32) as U8)
+	out.Push(((v >> 24) & 255u32) as U8)
 }
 
 fun BuildTriangleGlb() -> List[U8] {
 	let bin = List[U8].WithCapacity(44)
 	// Three FLOAT VEC3 positions: (0,0,0), (1,0,0), (0,1,0).
-	let posBits: List[U32] = [0x00000000u32, 0x00000000u32, 0x00000000u32, 0x3F800000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x3F800000u32, 0x00000000u32]
+	let posBits: List[U32] = [
+		0x00000000u32, 0x00000000u32, 0x00000000u32, 0x3F800000u32, 0x00000000u32, 0x00000000u32,
+		0x00000000u32, 0x3F800000u32, 0x00000000u32
+	]
 	var i: I64 = 0
 	for i < posBits.Len() {
 		AppendU32LE(bin, posBits[i])
@@ -28,7 +31,7 @@ fun BuildTriangleGlb() -> List[U8] {
 	bin.Push(0u8)
 	bin.Push(0u8)
 
-	let jsonText = "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"name\":\"main\",\"nodes\":[0]}],\"nodes\":[{\"name\":\"tri\",\"mesh\":0}],\"meshes\":[{\"name\":\"triangle\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],\"buffers\":[{\"byteLength\":42}]}"
+	let jsonText = #"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"name":"main","nodes":[0]}],"nodes":[{"name":"tri","mesh":0}],"meshes":[{"name":"triangle","primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6}],"buffers":[{"byteLength":42}]}"#
 	let jsonBytes = List[U8].WithCapacity(jsonText.Len() + 3)
 	jsonBytes.AppendSlice(jsonText.Bytes())
 	for jsonBytes.Len() % 4 != 0 {
@@ -64,7 +67,8 @@ pub fun Main() -> I64 {
 	}
 	for mesh in asset.meshes {
 		for prim in mesh.primitives {
-			Println("mesh=" + mesh.name + " vertices=" + prim.vertexCount.ToString() + " indices=" + prim.indices.Len().ToString())
+			Println("mesh=" + mesh.name + " vertices=" + prim.vertexCount.ToString() + " indices=" +
+				prim.indices.Len().ToString())
 		}
 	}
 	0

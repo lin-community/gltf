@@ -42,7 +42,13 @@ pub fun LoadGltfWithLoader(data: List[U8], loader: (String) -> ?List[U8], limits
 	LoadInternal(data, loader, true, limits, FORMAT_GLTF)
 }
 
-fun LoadInternal(data: List[U8], loader: (String) -> ?List[U8], hasLoader: Bool, limits: Limits, format: I64) -> GltfAsset ! GltfError {
+fun LoadInternal(
+	data: List[U8],
+	loader: (String) -> ?List[U8],
+	hasLoader: Bool,
+	limits: Limits,
+	format: I64
+) -> GltfAsset ! GltfError {
 	try limits.Validate()
 	if data.Len() > limits.maxBytes {
 		return .Err(GltfError.New(.LimitExceeded, "input document exceeds maxBytes limit of " + limits.maxBytes.ToString()))
@@ -74,8 +80,20 @@ fun LoadInternal(data: List[U8], loader: (String) -> ?List[U8], hasLoader: Bool,
 	let images = try ResolveImages(raw.images, raw.bufferViews, buffers, loader, hasLoader, var budget)
 	let textures = try BuildTextures(raw.textures, images.Len(), raw.samplerCount)
 	let materials = try BuildMaterials(raw.materials, textures.Len())
-	let meshes = try BuildMeshes(raw.meshes, raw.accessors, raw.bufferViews, buffers, materials.Len(), var budget)
-	let hierarchy = try BuildHierarchy(raw.nodes, raw.scenes, raw.defaultScene, meshes.Len(), limits)
+	let layouts = try ValidateAllAccessors(raw.accessors, raw.bufferViews, buffers)
+	let meshes = try BuildMeshes(raw.meshes, layouts, buffers, materials.Len(), var budget)
+	let cameras = try BuildCameras(raw.cameras)
+	let skins = try BuildSkins(raw.skins, layouts, buffers, raw.nodes.Len(), var budget)
+	let animations = try BuildAnimations(raw.animations, layouts, buffers, raw.nodes.Len(), var budget)
+	let hierarchy = try BuildHierarchy(
+		raw.nodes,
+		raw.scenes,
+		raw.defaultScene,
+		meshes.Len(),
+		skins.Len(),
+		cameras.Len(),
+		limits
+	)
 	.Ok(GltfAsset{
 		scenes: hierarchy.scenes
 		defaultScene: hierarchy.defaultScene
@@ -84,12 +102,23 @@ fun LoadInternal(data: List[U8], loader: (String) -> ?List[U8], hasLoader: Bool,
 		materials: materials
 		textures: textures
 		images: images
+		skins: skins
+		animations: animations
+		cameras: cameras
+		topoOrder: hierarchy.topoOrder
 	})
 }
 
 // --- Resource resolution ---
 
-fun ResolveBuffers(rawBuffers: List[RawBuffer], isGlb: Bool, glbBin: ?List[U8], loader: (String) -> ?List[U8], hasLoader: Bool, var budget: Budget) -> List[BufferData] ! GltfError {
+fun ResolveBuffers(
+	rawBuffers: List[RawBuffer],
+	isGlb: Bool,
+	glbBin: ?List[U8],
+	loader: (String) -> ?List[U8],
+	hasLoader: Bool,
+	var budget: Budget
+) -> List[BufferData] ! GltfError {
 	var hasBinChunk = false
 	match glbBin {
 		.Some(_) => {
@@ -155,7 +184,14 @@ fun CopyBufferRange(data: List[U8], start: I64, length: I64) -> List[U8] {
 	out
 }
 
-fun ResolveImages(rawImages: List[RawImage], rawViews: List[RawBufferView], buffers: List[BufferData], loader: (String) -> ?List[U8], hasLoader: Bool, var budget: Budget) -> List[GltfImage] ! GltfError {
+fun ResolveImages(
+	rawImages: List[RawImage],
+	rawViews: List[RawBufferView],
+	buffers: List[BufferData],
+	loader: (String) -> ?List[U8],
+	hasLoader: Bool,
+	var budget: Budget
+) -> List[GltfImage] ! GltfError {
 	let out = List[GltfImage].WithCapacity(rawImages.Len())
 	var i: I64 = 0
 	for i < rawImages.Len() {

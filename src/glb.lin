@@ -40,14 +40,19 @@ fun GlbCopyRange(data: List[U8], start: I64, length: I64) -> List[U8] {
 /// Parses and validates a GLB container. Does not inspect JSON contents.
 fun ParseGlb(data: List[U8]) -> GlbContainer ! GltfError {
 	let totalBytes = data.Len()
-	if totalBytes < GLB_HEADER_SIZE { return .Err(GlbParseErr("truncated header")) }
+	if totalBytes < GLB_HEADER_SIZE {
+		return .Err(GlbParseErr("truncated header"))
+	}
 	let magic = try GlbReadU32LE(data, 0, "header")
 	if magic != GLB_MAGIC {
 		return .Err(GlbParseErr("invalid magic (expected glTF)"))
 	}
 	let version = try GlbReadU32LE(data, 4, "header")
 	if version != GLB_VERSION_2 {
-		return .Err(GltfError.New(.Unsupported, "glb: unsupported container version " + (version as I64).ToString() + " (expected 2)"))
+		return .Err(GltfError.New(
+			.Unsupported,
+			"glb: unsupported container version " + (version as I64).ToString() + " (expected 2)"
+		))
 	}
 	let declaredU32 = try GlbReadU32LE(data, 8, "header")
 	let declaredLen = declaredU32 as I64
@@ -75,16 +80,24 @@ fun ParseGlb(data: List[U8]) -> GlbContainer ! GltfError {
 		}
 		let payloadStart = pos + GLB_CHUNK_HEADER_SIZE
 		if chunkType == GLB_CHUNK_JSON {
-			if seenJson { return .Err(GlbParseErr("duplicate JSON chunk")) }
-			if seenBin { return .Err(GlbParseErr("JSON chunk must precede BIN chunk")) }
+			if seenJson {
+				return .Err(GlbParseErr("duplicate JSON chunk"))
+			}
+			if seenBin {
+				return .Err(GlbParseErr("JSON chunk must precede BIN chunk"))
+			}
 			if pos != GLB_HEADER_SIZE {
 				return .Err(GlbParseErr("first chunk must be JSON"))
 			}
 			jsonBytes = GlbCopyRange(data, payloadStart, chunkLen)
 			seenJson = true
 		} else if chunkType == GLB_CHUNK_BIN {
-			if !seenJson { return .Err(GlbParseErr("BIN chunk must follow JSON chunk")) }
-			if seenBin { return .Err(GlbParseErr("duplicate BIN chunk")) }
+			if !seenJson {
+				return .Err(GlbParseErr("BIN chunk must follow JSON chunk"))
+			}
+			if seenBin {
+				return .Err(GlbParseErr("duplicate BIN chunk"))
+			}
 			binBytes = GlbCopyRange(data, payloadStart, chunkLen)
 			seenBin = true
 		} else {
@@ -92,6 +105,8 @@ fun ParseGlb(data: List[U8]) -> GlbContainer ! GltfError {
 		}
 		pos = payloadStart + chunkLen
 	}
-	if !seenJson { return .Err(GlbParseErr("missing JSON chunk")) }
+	if !seenJson {
+		return .Err(GlbParseErr("missing JSON chunk"))
+	}
 	.Ok(GlbContainer{ json: jsonBytes; hasBin: seenBin; bin: binBytes })
 }

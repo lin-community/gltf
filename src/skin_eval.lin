@@ -1,0 +1,402 @@
+//! Runtime `SampleSkinMatrices` evaluation with stack scratch fast path
+//! (zero steady-state heap allocations for skeletons up to 128 nodes).
+
+const SKIN_STACK_MAX_NODES: I64 = 128
+
+fun ValidateSkinSamplingInputs(asset: GltfAsset, skinIndex: I64, animIndex: I64, timeSec: F64) -> Unit ! GltfError {
+	if !IsFiniteF64(timeSec) {
+		return .Err(GltfError.New(.InvalidFormat, "SampleSkinMatrices: timeSec must be finite"))
+	}
+	if skinIndex < 0 || skinIndex >= asset.skins.Len() {
+		return .Err(GltfError.New(.OutOfBounds, "SampleSkinMatrices: skinIndex out of range"))
+	}
+	if animIndex >= asset.animations.Len() {
+		return .Err(GltfError.New(.OutOfBounds, "SampleSkinMatrices: animIndex out of range"))
+	}
+	let skin = asset.skins[skinIndex]
+	let jc = skin.joints.Len()
+	if skin.inverseBindMatrices.Len() != jc * 16 {
+		return .Err(GltfError.New(.InvalidFormat, "SampleSkinMatrices: inverseBindMatrices length mismatch"))
+	}
+	let nc = asset.nodes.Len()
+	var ji: I64 = 0
+	for ji < jc {
+		let j = skin.joints[ji]
+		if j < 0 || j >= nc {
+			return .Err(GltfError.New(.OutOfBounds, "SampleSkinMatrices: joint index out of range"))
+		}
+		if asset.nodes[j].worldMatrix.Len() != 16 || asset.nodes[j].localMatrix.Len() != 16 {
+			return .Err(GltfError.New(.InvalidFormat, "SampleSkinMatrices: node matrix must have 16 elements"))
+		}
+		ji += 1
+	}
+	.Ok(.())
+}
+
+fun ComputeFallbackTopoAndParents(
+	nodes: List[GltfNode],
+	var parents: List[I64],
+	var order: List[I64]
+) -> Unit ! GltfError {
+	let n = nodes.Len()
+	parents.Clear()
+	order.Clear()
+	var i: I64 = 0
+	for i < n {
+		parents.Push(-1)
+		i += 1
+	}
+	i = 0
+	for i < n {
+		let ch = nodes[i].children
+		var ci: I64 = 0
+		for ci < ch.Len() {
+			let c = ch[ci]
+			if c < 0 || c >= n || c == i || parents[c] != -1 {
+				return .Err(GltfError.New(.InvalidFormat, "SampleSkinMatrices: invalid node hierarchy"))
+			}
+			parents.Set(c, i)
+			ci += 1
+		}
+		i += 1
+	}
+	i = 0
+	for i < n {
+		if parents[i] < 0 {
+			order.Push(i)
+		}
+		i += 1
+	}
+	var head: I64 = 0
+	for head < order.Len() {
+		let u = order[head]
+		head += 1
+		let ch = nodes[u].children
+		var ci: I64 = 0
+		for ci < ch.Len() {
+			order.Push(ch[ci])
+			ci += 1
+		}
+	}
+	if order.Len() != n {
+		return .Err(GltfError.New(.InvalidFormat, "SampleSkinMatrices: node hierarchy contains a cycle"))
+	}
+	.Ok(.())
+}
+
+fun InitNodeRestTrs(node: GltfNode, tp: *F32, base: I64) {
+	// SAFETY: caller ensures tp addresses at least base + 10 valid F32 slots.
+	unsafe {
+		if node.restTranslation.Len() == 3 {
+			tp[base] = node.restTranslation[0]
+			tp[base + 1] = node.restTranslation[1]
+			tp[base + 2] = node.restTranslation[2]
+		} else {
+			tp[base] = 0.0 as F32
+			tp[base + 1] = 0.0 as F32
+			tp[base + 2] = 0.0 as F32
+		}
+		if node.restRotation.Len() == 4 {
+			tp[base + 3] = node.restRotation[0]
+			tp[base + 4] = node.restRotation[1]
+			tp[base + 5] = node.restRotation[2]
+			tp[base + 6] = node.restRotation[3]
+		} else {
+			tp[base + 3] = 0.0 as F32
+			tp[base + 4] = 0.0 as F32
+			tp[base + 5] = 0.0 as F32
+			tp[base + 6] = 1.0 as F32
+		}
+		if node.restScale.Len() == 3 {
+			tp[base + 7] = node.restScale[0]
+			tp[base + 8] = node.restScale[1]
+			tp[base + 9] = node.restScale[2]
+		} else {
+			tp[base + 7] = 1.0 as F32
+			tp[base + 8] = 1.0 as F32
+			tp[base + 9] = 1.0 as F32
+		}
+	}
+}
+
+fun SampleSkinBindPose(asset: GltfAsset, skin: GltfSkin, var outMatrices: List[F32]) {
+	let jc = skin.joints.Len()
+	let needed = jc * 16
+	outMatrices.Clear()
+	if outMatrices.Cap() < needed {
+		outMatrices.Reserve(needed)
+	}
+	// SAFETY: outMatrices was reserved to at least needed elements; every slot [0..needed) is written below.
+	unsafe outMatrices.SetLen(needed)
+	let ibm = skin.inverseBindMatrices
+	fixed (outMatrices, ibm) {
+		var ji: I64 = 0
+		for ji < jc {
+			let world = asset.nodes[skin.joints[ji]].worldMatrix
+			fixed (world) {
+				// SAFETY: ValidateSkinSamplingInputs verified world.Len() == 16 and ibm.Len() == jc * 16; outMatrices has length jc * 16 and all three lists are pinned by fixed.
+				unsafe {
+					Mat4MulPtrs(world.AsPtr(), ibm.AsPtr() + ji * 16, outMatrices.AsPtr() + ji * 16)
+				}
+			}
+			ji += 1
+		}
+	}
+}
+
+fun ApplyAnimAndBuildWorlds(
+	asset: GltfAsset,
+	anim: GltfAnimation,
+	timeSec: F64,
+	skin: GltfSkin,
+	order: List[I64],
+	hasFallbackParents: Bool,
+	fallbackParents: List[I64],
+	touchedPtr: *U8,
+	trsPtr: *F32,
+	worldsPtr: *F32,
+	var outMatrices: List[F32]
+) -> Unit ! GltfError {
+	let nc = asset.nodes.Len()
+	var ci: I64 = 0
+	for ci < anim.channels.Len() {
+		let ch = anim.channels[ci]
+		if ch.targetNode < 0 {
+			ci += 1
+			continue
+		}
+		if ch.targetNode >= nc {
+			return .Err(GltfError.New(.OutOfBounds, "SampleSkinMatrices: channel targetNode out of range"))
+		}
+		if ch.sampler < 0 || ch.sampler >= anim.samplers.Len() {
+			return .Err(GltfError.New(.OutOfBounds, "SampleSkinMatrices: channel sampler index out of range"))
+		}
+		let node = asset.nodes[ch.targetNode]
+		if node.hasMatrix {
+			return .Err(GltfError.New(.InvalidFormat, "SampleSkinMatrices: cannot animate node defined by matrix"))
+		}
+		let base = ch.targetNode * 10
+		// SAFETY: caller sized touchedPtr to nc bytes and trsPtr to nc * 10 F32s, and ch.targetNode < nc.
+		unsafe {
+			if touchedPtr[ch.targetNode] == 0 as U8 {
+				InitNodeRestTrs(node, trsPtr, base)
+				touchedPtr[ch.targetNode] = 1 as U8
+			}
+		}
+		let sampler = anim.samplers[ch.sampler]
+		if ch.targetPath == "translation" {
+			let v = EvalSamplerVec3(sampler, timeSec)
+			// SAFETY: base + 2 < nc * 10.
+			unsafe {
+				trsPtr[base] = v[0]
+				trsPtr[base + 1] = v[1]
+				trsPtr[base + 2] = v[2]
+			}
+		} else if ch.targetPath == "rotation" {
+			let q = EvalSamplerQuat(sampler, timeSec)
+			// SAFETY: base + 6 < nc * 10.
+			unsafe {
+				trsPtr[base + 3] = q[0]
+				trsPtr[base + 4] = q[1]
+				trsPtr[base + 5] = q[2]
+				trsPtr[base + 6] = q[3]
+			}
+		} else if ch.targetPath == "scale" {
+			let s = EvalSamplerVec3(sampler, timeSec)
+			// SAFETY: base + 9 < nc * 10.
+			unsafe {
+				trsPtr[base + 7] = s[0]
+				trsPtr[base + 8] = s[1]
+				trsPtr[base + 9] = s[2]
+			}
+		} else if ch.targetPath == "weights" {
+			return .Err(GltfError.New(.Unsupported, "SampleSkinMatrices: morph target weights animation is not supported"))
+		} else {
+			return .Err(GltfError.New(.InvalidFormat, "SampleSkinMatrices: invalid channel targetPath"))
+		}
+		ci += 1
+	}
+	var oi: I64 = 0
+	for oi < nc {
+		let u = order[oi]
+		if u < 0 || u >= nc {
+			return .Err(GltfError.New(.InvalidFormat, "SampleSkinMatrices: invalid topological node index"))
+		}
+		let node = asset.nodes[u]
+		if node.localMatrix.Len() != 16 {
+			return .Err(GltfError.New(.InvalidFormat, "SampleSkinMatrices: node localMatrix must have 16 elements"))
+		}
+		let parent = if hasFallbackParents {
+			fallbackParents[u]
+		} else {
+			node.parentIndex
+		}
+		if parent >= nc {
+			return .Err(GltfError.New(.InvalidFormat, "SampleSkinMatrices: invalid node parent index"))
+		}
+		let wOff = u * 16
+		var isTouched = false
+		// SAFETY: u < nc so touchedPtr[u] is in bounds.
+		unsafe {
+			isTouched = touchedPtr[u] != 0 as U8
+		}
+		if isTouched {
+			let base = u * 10
+			// SAFETY: base + 9 < nc * 10.
+			let local = unsafe {
+				ComposeTrsMat4(
+					trsPtr[base],
+					trsPtr[base + 1],
+					trsPtr[base + 2],
+					trsPtr[base + 3],
+					trsPtr[base + 4],
+					trsPtr[base + 5],
+					trsPtr[base + 6],
+					trsPtr[base + 7],
+					trsPtr[base + 8],
+					trsPtr[base + 9]
+				)
+			}
+			if parent < 0 {
+				var k: I64 = 0
+				for k < 16 {
+					// SAFETY: wOff + k < nc * 16.
+					unsafe {
+						worldsPtr[wOff + k] = local[k]
+					}
+					k += 1
+				}
+			} else {
+				// SAFETY: local is a live 16-element stack Array; parent < nc and u < nc so worldsPtr offsets are in bounds.
+				unsafe {
+					Mat4MulPtrs(worldsPtr + parent * 16, local.AsPtr(), worldsPtr + wOff)
+				}
+			}
+		} else {
+			let lm = node.localMatrix
+			if parent < 0 {
+				var k: I64 = 0
+				for k < 16 {
+					// SAFETY: wOff + k < nc * 16 and lm.Len() == 16.
+					unsafe {
+						worldsPtr[wOff + k] = lm[k]
+					}
+					k += 1
+				}
+			} else {
+				fixed (lm) {
+					// SAFETY: parent < nc and u < nc; worldsPtr holds nc * 16 F32s and lm is pinned with length 16.
+					unsafe {
+						Mat4MulPtrs(worldsPtr + parent * 16, lm.AsPtr(), worldsPtr + wOff)
+					}
+				}
+			}
+		}
+		oi += 1
+	}
+	let jc = skin.joints.Len()
+	let needed = jc * 16
+	outMatrices.Clear()
+	if outMatrices.Cap() < needed {
+		outMatrices.Reserve(needed)
+	}
+	// SAFETY: outMatrices was reserved to at least needed elements; every slot [0..needed) is written below.
+	unsafe outMatrices.SetLen(needed)
+	let ibm = skin.inverseBindMatrices
+	fixed (outMatrices, ibm) {
+		var ji: I64 = 0
+		for ji < jc {
+			let j = skin.joints[ji]
+			// SAFETY: j < nc (validated above), ibm.Len() == jc * 16, outMatrices.Len() == jc * 16.
+			unsafe {
+				Mat4MulPtrs(worldsPtr + j * 16, ibm.AsPtr() + ji * 16, outMatrices.AsPtr() + ji * 16)
+			}
+			ji += 1
+		}
+	}
+	.Ok(.())
+}
+
+/// Evaluates skin `skinIndex` at animation clip `animIndex` (`< 0` uses bind pose `node.worldMatrix`)
+/// and timestamp `timeSec`, writing `skin.joints.Len() * 16` column-major joint matrices
+/// (`worldJoint[j] * inverseBindMatrix[j]`) into `outMatrices`.
+/// Returns `.Err` if indices are out of bounds or `outMatrices` cannot be written safely.
+pub fun SampleSkinMatrices(
+	asset: GltfAsset,
+	skinIndex: I64,
+	animIndex: I64,
+	timeSec: F64,
+	var outMatrices: List[F32]
+) -> Unit ! GltfError {
+	try ValidateSkinSamplingInputs(asset, skinIndex, animIndex, timeSec)
+	let skin = asset.skins[skinIndex]
+	if animIndex < 0 {
+		SampleSkinBindPose(asset, skin, var outMatrices)
+		return .Ok(.())
+	}
+	let anim = asset.animations[animIndex]
+	let nc = asset.nodes.Len()
+	var order = asset.topoOrder
+	var fallbackParents: List[I64] = []
+	var hasFallbackParents = false
+	var fbOrder: List[I64] = []
+	if order.Len() != nc {
+		try ComputeFallbackTopoAndParents(asset.nodes, var fallbackParents, var fbOrder)
+		order = fbOrder
+		hasFallbackParents = true
+	}
+	if nc <= SKIN_STACK_MAX_NODES {
+		var touched: Array[U8, 128] = Array.Zero()
+		var trs: Array[F32, 1280] = Array.Zero()
+		var worlds: Array[F32, 2048] = Array.Zero()
+		// SAFETY: stack arrays live for the full synchronous duration of ApplyAnimAndBuildWorlds and cannot be relocated by GC.
+		unsafe {
+			return ApplyAnimAndBuildWorlds(
+				asset,
+				anim,
+				timeSec,
+				skin,
+				order,
+				hasFallbackParents,
+				fallbackParents,
+				touched.AsPtr(),
+				trs.AsPtr(),
+				worlds.AsPtr(),
+				var outMatrices
+			)
+		}
+	}
+	let touchedList = List[U8].WithCapacity(nc)
+	let trsList = List[F32].WithCapacity(nc * 10)
+	let worldsList = List[F32].WithCapacity(nc * 16)
+	// SAFETY: lists are allocated with exact capacities; touched is zero-filled below before read, trs is written on first touch, worlds is written in topological order before read.
+	unsafe {
+		touchedList.SetLen(nc)
+		trsList.SetLen(nc * 10)
+		worldsList.SetLen(nc * 16)
+	}
+	fixed (touchedList, trsList, worldsList) {
+		// SAFETY: all three lists are pinned by fixed for the full call; touchedList has length nc.
+		unsafe {
+			let tp = touchedList.AsPtr()
+			var i: I64 = 0
+			for i < nc {
+				tp[i] = 0 as U8
+				i += 1
+			}
+			return ApplyAnimAndBuildWorlds(
+				asset,
+				anim,
+				timeSec,
+				skin,
+				order,
+				hasFallbackParents,
+				fallbackParents,
+				tp,
+				trsList.AsPtr(),
+				worldsList.AsPtr(),
+				var outMatrices
+			)
+		}
+	}
+}

@@ -1,0 +1,229 @@
+@file:When(BuildTarget.IS_TEST)
+
+import core.mem
+import std.testing
+
+@Test
+fun TestDifferentialIsFiniteBitsF32(t: ^testing.Test) {
+	let edgeBits: List[U32] = [
+		0x00000000u32, 0x80000000u32, 0x00000001u32, 0x007FFFFFu32, 0x00800000u32, 0x7F7FFFFFu32,
+		0xFF7FFFFFu32, 0x7F800000u32, 0xFF800000u32, 0x7FC00000u32, 0xFFC00000u32, 0x7F800001u32,
+		0xFFFFFFFFu32
+	]
+	// +0
+	// -0
+	// min subnormal
+	// max subnormal
+	// min normal
+	// +MAX_F32
+	// -MAX_F32
+	// +Inf
+	// -Inf
+	// +qNaN
+	// -qNaN
+	// +sNaN
+	// -NaN payload
+	var i: I64 = 0
+	for i < edgeBits.Len() {
+		let bits = edgeBits[i]
+		// SAFETY: F32 and U32 are both 4-byte plain value types.
+		let f: F32 = unsafe { mem.BitCast[F32, U32](bits) }
+		t.Equal(IsFiniteBitsF32(bits), IsFiniteF32(f), "edge bits mismatch")
+		i += 1
+	}
+	// 1,000 deterministic LCG random patterns
+	var state: U64 = 0x123456789ABCDEF0u64
+	i = 0
+	for i < 1000 {
+		state = state * 6364136223846793005u64 + 1442695040888963407u64
+		let bits = (state >> 32) as U32
+		// SAFETY: F32 and U32 are both 4-byte plain value types.
+		let f: F32 = unsafe { mem.BitCast[F32, U32](bits) }
+		t.Equal(IsFiniteBitsF32(bits), IsFiniteF32(f), "lcg bits mismatch")
+		i += 1
+	}
+}
+
+@Test
+fun TestDifferentialDecodeFloatAlignedVsUnaligned(t: ^testing.Test) {
+	let lengths: List[I64] = [0, 1, 3, 4, 7, 8, 9, 1025]
+	let offsets: List[I64] = [0, 1, 2, 3, 4]
+	var li: I64 = 0
+	for li < lengths.Len() {
+		let n = lengths[li]
+		var oi: I64 = 0
+		for oi < offsets.Len() {
+			let off = offsets[oi]
+			let buf = List[U8].WithCapacity(off + n * 4 + 16)
+			var z: I64 = 0
+			for z < off {
+				buf.Push(0xAA as U8)
+				z += 1
+			}
+			var k: I64 = 0
+			for k < n {
+				A_AppendF32LE(buf, ((k % 97) as F32 - 48.0 as F32) * 0.25 as F32)
+				k += 1
+			}
+			let bds: List[BufferData] = [BufferData{ bytes: buf; length: buf.Len() }]
+			let layout = AccessorLayout{
+				componentType: COMPONENT_FLOAT
+				componentSize: 4
+				components: 1
+				normalized: false
+				count: n
+				bufferIndex: 0
+				offset: off
+				stride: 4
+			}
+			var budget = Budget.New(Limits.Default())
+			let fast = match DecodeAccessorFloat(layout, bds, "diff", var budget) {
+				.Ok(v) => v
+				.Err(e) => {
+					t.Fail("fast decode failed: " + e.ToString())
+					return
+				}
+			}
+			let slow = match A_RefDecodeFloat(layout, bds) {
+				.Ok(v) => v
+				.Err(e) => {
+					t.Fail("ref decode failed: " + e.ToString())
+					return
+				}
+			}
+			t.Equal(fast.Len(), slow.Len(), "diff len")
+			k = 0
+			for k < fast.Len() {
+				// SAFETY: F32 and U32 are both 4-byte plain value types.
+				let fb: U32 = unsafe { mem.BitCast[U32, F32](fast[k]) }
+				let sb: U32 = unsafe { mem.BitCast[U32, F32](slow[k]) }
+				t.Equal(fb, sb, "diff bitwise mismatch")
+				k += 1
+			}
+			oi += 1
+		}
+		li += 1
+	}
+}
+
+@Test
+fun TestStressSkin64Joints1000FramesAndRace(t: ^testing.Test) {
+	let glbLin = A_BuildSkinAnim64Glb(false)
+	let assetLin = match Load(glbLin, Limits.Default()) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail("64-joint linear load failed: " + e.ToString())
+			return
+		}
+	}
+	let glbCub = A_BuildSkinAnim64Glb(true)
+	let assetCub = match Load(glbCub, Limits.Default()) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail("64-joint cubic load failed: " + e.ToString())
+			return
+		}
+	}
+	var out: List[F32] = []
+	match SampleSkinMatrices(assetLin, 0, 0, 0.0, var out) {
+		.Ok(_) => t.Equal(out.Len(), 64 * 16)
+		.Err(e) => t.Fail("warmup failed: " + e.ToString())
+	}
+	let cap0 = out.Cap()
+	var frame: I64 = 0
+	for frame < 1000 {
+		let tm = (frame % 150) as F64 * 0.01
+		match SampleSkinMatrices(assetLin, 0, 0, tm, var out) {
+			.Ok(_) => t.Assert(A_AllFinite(out), "lin finite")
+			.Err(e) => t.Fail("lin frame failed: " + e.ToString())
+		}
+		match SampleSkinMatrices(assetCub, 0, 0, tm, var out) {
+			.Ok(_) => t.Assert(A_AllFinite(out), "cub finite")
+			.Err(e) => t.Fail("cub frame failed: " + e.ToString())
+		}
+		frame += 1
+	}
+	t.Equal(out.Cap(), cap0, "zero steady-state outMatrices realloc")
+
+	// 4-goroutine concurrent read-only sampling under --race.
+	let w0 = spawn {
+		var buf: List[F32] = []
+		var i: I64 = 0
+		var ok = true
+		for i < 200 {
+			match SampleSkinMatrices(assetLin, 0, 0, (i % 150) as F64 * 0.01, var buf) {
+				.Ok(_) => {
+					if !A_AllFinite(buf) {
+						ok = false
+					}
+				}
+				.Err(_) => {
+					ok = false
+				}
+			}
+			i += 1
+		}
+		ok
+	}
+	let w1 = spawn {
+		var buf: List[F32] = []
+		var i: I64 = 0
+		var ok = true
+		for i < 200 {
+			match SampleSkinMatrices(assetCub, 0, 0, (i % 150) as F64 * 0.01, var buf) {
+				.Ok(_) => {
+					if !A_AllFinite(buf) {
+						ok = false
+					}
+				}
+				.Err(_) => {
+					ok = false
+				}
+			}
+			i += 1
+		}
+		ok
+	}
+	let w2 = spawn {
+		var buf: List[F32] = []
+		var i: I64 = 0
+		var ok = true
+		for i < 200 {
+			match SampleSkinMatrices(assetLin, 0, -1, 0.0, var buf) {
+				.Ok(_) => {
+					if buf.Len() != 64 * 16 {
+						ok = false
+					}
+				}
+				.Err(_) => {
+					ok = false
+				}
+			}
+			i += 1
+		}
+		ok
+	}
+	let w3 = spawn {
+		var buf: List[F32] = []
+		var i: I64 = 0
+		var ok = true
+		for i < 200 {
+			match SampleSkinMatrices(assetCub, 0, 0, 0.75, var buf) {
+				.Ok(_) => {
+					if !A_AllFinite(buf) {
+						ok = false
+					}
+				}
+				.Err(_) => {
+					ok = false
+				}
+			}
+			i += 1
+		}
+		ok
+	}
+	t.Assert(w0.Join(), "race w0")
+	t.Assert(w1.Join(), "race w1")
+	t.Assert(w2.Join(), "race w2")
+	t.Assert(w3.Join(), "race w3")
+}

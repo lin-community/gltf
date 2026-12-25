@@ -1,7 +1,7 @@
 //! Public data model, errors, limits, and GPU-agnostic output types for the glTF loader.
 
 /// Package version.
-pub const VERSION: String = "0.1.4"
+pub const VERSION: String = "0.2.0"
 
 /// Default maximum input document size and cumulative decoded resource size (64 MiB).
 pub const DEFAULT_MAX_BYTES: I64 = 67_108_864
@@ -51,7 +51,7 @@ pub enum GltfErrorKind {
 	InvalidFormat
 	/// An index, offset, or accessor byte range falls outside its target.
 	OutOfBounds
-	/// A valid glTF feature that this static-mesh v0.1 loader intentionally does not support.
+	/// A valid glTF feature that this loader intentionally does not support.
 	Unsupported
 	/// A safety budget in `Limits` was exceeded.
 	LimitExceeded
@@ -138,6 +138,68 @@ pub struct GltfScene {
 	pub roots: List[I64]
 }
 
+/// Keyframe interpolation mode defined by glTF 2.0 animations.
+pub enum GltfInterpolation {
+	Step
+	Linear
+	CubicSpline
+}
+
+/// Decoded skeletal skin definition.
+pub struct GltfSkin {
+	pub name: String
+	/// Optional root skeleton node index.
+	pub skeleton: ?I64
+	/// Ordered joint node indices into `GltfAsset.nodes`.
+	pub joints: List[I64]
+	/// Tightly packed inverse bind matrices (`joints.Len() * 16` `F32`, column-major).
+	/// Defaults to identity matrices when omitted by the asset.
+	pub inverseBindMatrices: List[F32]
+}
+
+/// Decoded animation sampler (keyframe timestamps and output values).
+pub struct GltfAnimSampler {
+	/// Non-decreasing keyframe timestamps in seconds (`SCALAR` `FLOAT`).
+	pub inputs: List[F32]
+	/// Flat output payload (`VEC3` for translation/scale, `VEC4` for rotation;
+	/// 3x elements per keyframe when `interpolation == .CubicSpline`: `[inTangent, value, outTangent]`).
+	pub outputs: List[F32]
+	pub interpolation: GltfInterpolation
+}
+
+/// Decoded animation channel binding a sampler to a node TRS property.
+pub struct GltfAnimChannel {
+	pub sampler: I64
+	pub targetNode: I64
+	/// `"translation"`, `"rotation"`, or `"scale"`.
+	pub targetPath: String
+}
+
+/// Decoded named animation clip.
+pub struct GltfAnimation {
+	pub name: String
+	pub samplers: List[GltfAnimSampler]
+	pub channels: List[GltfAnimChannel]
+}
+
+/// Decoded glTF camera descriptor (`"perspective"` or `"orthographic"`).
+pub struct GltfCamera {
+	pub name: String
+	/// `"perspective"` or `"orthographic"`.
+	pub kind: String
+	/// Perspective vertical FOV in radians (0 when orthographic).
+	pub yfov: F32
+	/// Optional perspective aspect ratio (0 when omitted/orthographic).
+	pub aspectRatio: F32
+	/// Orthographic horizontal magnification (0 when perspective).
+	pub xmag: F32
+	/// Orthographic vertical magnification (0 when perspective).
+	pub ymag: F32
+	pub znear: F32
+	/// Far clip distance (0 when infinite perspective).
+	pub zfar: F32
+}
+
 /// A node in the glTF node hierarchy with resolved local and world matrices.
 ///
 /// Both matrices are 16 `F32` values in column-major order (translation in indices 12..14).
@@ -147,6 +209,13 @@ pub struct GltfNode {
 	pub children: List[I64]
 	pub localMatrix: List[F32]
 	pub worldMatrix: List[F32]
+	pub skin: ?I64 = .None
+	pub camera: ?I64 = .None
+	restTranslation: List[F32] = []
+	restRotation: List[F32] = []
+	restScale: List[F32] = []
+	hasMatrix: Bool = false
+	parentIndex: I64 = -1
 }
 
 /// A named mesh containing one or more primitives.
@@ -186,7 +255,9 @@ def GltfPrimitive {
 	pub fun Attribute(self, semantic: String) -> ?GltfAttribute {
 		var i: I64 = 0
 		for i < self.attributes.Len() {
-			if self.attributes[i].semantic == semantic { return .Some(self.attributes[i]) }
+			if self.attributes[i].semantic == semantic {
+				return .Some(self.attributes[i])
+			}
 			i += 1
 		}
 		.None
@@ -231,6 +302,10 @@ pub struct GltfAsset {
 	pub materials: List[GltfMaterial]
 	pub textures: List[GltfTexture]
 	pub images: List[GltfImage]
+	pub skins: List[GltfSkin] = []
+	pub animations: List[GltfAnimation] = []
+	pub cameras: List[GltfCamera] = []
+	topoOrder: List[I64] = []
 }
 
 def GltfAsset {
@@ -273,7 +348,9 @@ def Budget {
 
 	fun RemainingResourceBytes(self) -> I64 {
 		let remaining = self.limits.maxBytes - self.totalResourceBytes
-		if remaining < 0 { return 0 }
+		if remaining < 0 {
+			return 0
+		}
 		remaining
 	}
 

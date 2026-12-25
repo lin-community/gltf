@@ -124,7 +124,10 @@ fun GetF32ArrayField(obj: json.JsonValue, key: String, ctx: String, expectedLen:
 		.Some(v) => {
 			let arr = try ExpectArray(v, ctx + "." + key)
 			if expectedLen > 0 && arr.Len() != expectedLen {
-				return .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " must have exactly " + expectedLen.ToString() + " elements"))
+				return .Err(GltfError.New(
+					.InvalidFormat,
+					ctx + "." + key + " must have exactly " + expectedLen.ToString() + " elements"
+				))
 			}
 			let out: List[F32] = List[F32].WithCapacity(arr.Len())
 			var i: I64 = 0

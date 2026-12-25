@@ -1,8 +1,8 @@
 # gltf
 
-Pure-Lin, zero-dependency glTF 2.0 / GLB static-mesh loader for the [Lin](https://github.com/linlang-dev/lin) programming language.
+Pure-Lin, zero-dependency glTF 2.0 / GLB loader for the [Lin](https://github.com/linlang-dev/lin) programming language.
 
-纯 Lin、零依赖的 glTF 2.0 / GLB 静态网格加载器，输出与 GPU 无关的顶点、索引、节点变换、材质与纹理字节数据。
+纯 Lin、零依赖的 glTF 2.0 / GLB 加载器，支持静态网格、骨骼蒙皮、关键帧动画、相机解析与 `SampleSkinMatrices` 蒙皮矩阵采样，输出与 GPU 无关的数据模型。
 
 [English](#english) | [简体中文](./README.zh-CN.md)
 
@@ -12,20 +12,21 @@ Pure-Lin, zero-dependency glTF 2.0 / GLB static-mesh loader for the [Lin](https:
 
 ### Positioning
 
-`gltf 0.1.4` is the asset-loader layer for Lin 3D engines, WebGPU renderers, and tools. It is pure Lin (no `std.ffi`, `@Extern`, or `@Link`), has zero package dependencies, compiles on all Lin targets, and returns a deterministic, GPU-agnostic data model that can be uploaded to native WebGPU, browser WebGPU, or a headless test backend.
+`gltf 0.2.0` is the asset-loader layer for Lin 3D engines, software rasterizers, and GPU renderers. It is pure Lin (no `std.ffi`, `core.ffi`, `@Extern`, or `@Link`), has zero package dependencies, compiles on all Lin targets, and returns a deterministic, GPU-agnostic data model.
 
 ### Features
 
 - **GLB binary container**: validates magic `glTF`, version 2, exact declared total length, JSON-first chunk ordering, required JSON chunk, optional BIN chunk, 4-byte chunk alignment/padding, duplicate JSON/BIN rejection, unknown-chunk skipping, and overflow-safe bounds.
 - **glTF JSON documents**: strict RFC 8259 syntax validation (duplicate-key rejection plus a 128-level nesting cap), UTF-8 validation, BOM tolerance, and `asset.version == "2.0"`.
 - **Buffers and images**: GLB BIN chunk, `data:...;base64,` embedded buffers/images, and external URI resolution through a caller-supplied `(String) -> ?List[U8]` callback. Core has no file I/O.
-- **Scenes and nodes**: `scenes`, `nodes`, `children`, `mesh`, TRS (`translation` / `rotation` quaternion / `scale`), and column-major 4x4 `matrix`; composes local and world matrices, detects cycles/multiple parents, enforces hierarchy depth, and validates scene roots.
-- **Meshes and primitives**: multiple meshes, multiple primitives per mesh, arbitrary attribute semantics, required `POSITION`, optional indices (generated sequentially when absent), primitive topology mode 0..6, and material references.
-- **Accessors**: component types `UNSIGNED_BYTE` (5121), `UNSIGNED_SHORT` (5123), `UNSIGNED_INT` (5125), `FLOAT` (5126); accessor types `SCALAR`, `VEC2`, `VEC3`, `VEC4`, `MAT4`; normalized integer conversion; interleaved `byteStride`; overflow-safe bounds/stride/alignment validation; zero-filled accessors without `bufferView`.
+- **Scenes and nodes**: `scenes`, `nodes`, `children`, `mesh`, `skin`, `camera`, TRS (`translation` / `rotation` quaternion / `scale`), and column-major 4x4 `matrix`; composes local and world matrices, detects cycles/multiple parents, enforces hierarchy depth, validates scene roots, and caches topological traversal order.
+- **Meshes and primitives**: multiple meshes, multiple primitives per mesh, arbitrary attribute semantics (including `JOINTS_*` / `WEIGHTS_*`), required `POSITION`, optional indices (generated sequentially when absent), primitive topology mode 0..6, and material references.
+- **Accessors**: component types `UNSIGNED_BYTE` (5121), `UNSIGNED_SHORT` (5123), `UNSIGNED_INT` (5125), `FLOAT` (5126); accessor types `SCALAR`, `VEC2`, `VEC3`, `VEC4`, `MAT4`; normalized integer conversion; interleaved `byteStride`; aligned 4-byte fast path with IEEE-754 bitmask finiteness checking (`IsFiniteBitsF32`) and safe unaligned fallback; zero-filled accessors without `bufferView`.
+- **Skins, animations, and cameras**: `skins` (with optional `skeleton` and `inverseBindMatrices`, defaulting to identity matrices), `animations` (`STEP`, `LINEAR` with shortest-arc quaternion Slerp, and `CUBICSPLINE` Hermite spline evaluation), `cameras` (`perspective` and `orthographic`), and runtime `SampleSkinMatrices` with binary-search keyframe lookup and stack-scratch zero steady-state allocation for skeletons up to 128 nodes.
 - **Materials, textures, images**: `pbrMetallicRoughness` (`baseColorFactor`, `metallicFactor`, `roughnessFactor`, `baseColorTexture`), `normalTexture`, `doubleSided`; texture source/sampler index validation; image bytes from `bufferView`, data URI, or external loader callback.
-- **Security budgets**: `Limits` is enabled by default and validated before parsing; all offset/length/stride arithmetic is overflow-checked; large counts and bytes are rejected with structured errors instead of panicking or allocating unbounded data.
+- **Security budgets**: `Limits` is enabled by default and validated before parsing; all offset/length/stride arithmetic is overflow-checked; decoded `inverseBindMatrices` and animation `inputs`/`outputs` charge the cumulative decoded budget before allocation.
 - **Structured errors**: `GltfError { kind, message }` with `GltfErrorKind` (`Parse`, `InvalidFormat`, `OutOfBounds`, `Unsupported`, `LimitExceeded`, `Io`) and `ToString()`.
-- **Localized value-type JSON dependency**: all `std.json` parsing and JSON field extraction live only in `src/json_fields.lin` and `src/json_extract.lin` and use the value-type `JsonValue.Obj(Map[String, JsonValue])` API with strict duplicate-key rejection and a 128-level nesting cap.
+- **Localized value-type JSON dependency**: all `std.json` parsing and JSON field extraction live only in `src/json_{anim,extract,fields,raw}.lin` and use the value-type `JsonValue.Obj(Map[String, JsonValue])` API with strict duplicate-key rejection and a 128-level nesting cap.
 
 ### Installation
 
@@ -33,7 +34,7 @@ Add the package to `lin.toml`:
 
 ```toml
 [dependencies]
-"lin-community/gltf" = "0.1.4"
+"lin-community/gltf" = ">=0.2.0"
 ```
 
 Then fetch and build:
@@ -43,7 +44,7 @@ lin fetch
 lin build
 ```
 
-Requires Lin `>=0.20.0` (validated with official Lin `0.20.2`).
+Requires Lin `>=0.21.0` (validated with Lin `0.21.3` and smoke-tested with Lin `0.21.0`).
 
 ### Quick Start
 
@@ -55,14 +56,19 @@ fun PrintAssetSummary(modelBytes: List[U8]) {
 	match gltf.Load(modelBytes, limits) {
 		.Ok(asset) => {
 			match asset.DefaultScene() {
-				.Some(scene) => Println("scene: " + scene.name + " roots=" + I64ToString(scene.roots.Len()))
+				.Some(scene) => Println("scene: " + scene.name + " roots=" + scene.roots.Len().ToString())
 				.None => Println("no scenes")
 			}
 			for mesh in asset.meshes {
 				for prim in mesh.primitives {
-					Println("mesh=" + mesh.name + " vertices=" + I64ToString(prim.vertexCount) + " indices=" + I64ToString(prim.indices.Len()) + " indexed=" + (if prim.indexed { "true" } else { "false" }))
-					// prim.positions / prim.normals / prim.texCoords are List[F32];
-					// prim.indices is List[U32]; prim.Attribute("NORMAL") returns any semantic.
+					Println("mesh=" + mesh.name + " vertices=" + prim.vertexCount.ToString() + " indices=" + prim.indices.Len().ToString())
+				}
+			}
+			if asset.skins.Len() > 0 && asset.animations.Len() > 0 {
+				var jointMats: List[F32] = []
+				match gltf.SampleSkinMatrices(asset, 0, 0, 0.25, var jointMats) {
+					.Ok(_) => Println("skin matrices floats=" + jointMats.Len().ToString())
+					.Err(e) => Println("skin sample error: " + e.ToString())
 				}
 			}
 		}
@@ -77,97 +83,82 @@ External resources use a callback; the core never touches the filesystem:
 import gltf
 
 fun MyLoader(uri: String) -> ?List[U8] {
-	// Read bytes from your asset store / std.fs / zip archive; return .None if missing.
 	.None
 }
 
 fun LoadWithExternalResources(modelBytes: List[U8]) -> Unit {
 	match gltf.LoadWithLoader(modelBytes, MyLoader, gltf.Limits.Default()) {
-		.Ok(asset) => Println("loaded " + I64ToString(asset.nodes.Len()) + " nodes")
+		.Ok(asset) => Println("loaded " + asset.nodes.Len().ToString() + " nodes")
 		.Err(e) => Println("gltf error: " + e.ToString())
 	}
 }
 ```
 
-For format-specific entry points, use `LoadGlb`, `LoadGltf`, `LoadGltfWithLoader`, or `Load` / `LoadWithLoader` (auto-detected from the `glTF` magic).
-
 ### Public API
 
 #### Entry points
 
-- `Load(data: List[U8], limits: Limits) -> GltfAsset ! GltfError` — auto-detects GLB vs JSON; external URIs fail with `.Io`.
-- `LoadWithLoader(data: List[U8], loader: (String) -> ?List[U8], limits: Limits) -> GltfAsset ! GltfError` — auto-detects; resolves external buffer/image URIs via `loader`.
-- `LoadGlb(data: List[U8], limits: Limits) -> GltfAsset ! GltfError` — GLB only.
-- `LoadGltf(data: List[U8], limits: Limits) -> GltfAsset ! GltfError` — JSON `.gltf` only, no external loader.
-- `LoadGltfWithLoader(data: List[U8], loader: (String) -> ?List[U8], limits: Limits) -> GltfAsset ! GltfError` — JSON `.gltf` with external loader.
-- `Version() -> String` — returns `"0.1.4"`.
+- `Load(data: List[U8], limits: Limits) -> GltfAsset ! GltfError`
+- `LoadWithLoader(data: List[U8], loader: (String) -> ?List[U8], limits: Limits) -> GltfAsset ! GltfError`
+- `LoadGlb(data: List[U8], limits: Limits) -> GltfAsset ! GltfError`
+- `LoadGltf(data: List[U8], limits: Limits) -> GltfAsset ! GltfError`
+- `LoadGltfWithLoader(data: List[U8], loader: (String) -> ?List[U8], limits: Limits) -> GltfAsset ! GltfError`
+- `SampleSkinMatrices(asset: GltfAsset, skinIndex: I64, animIndex: I64, timeSec: F64, var outMatrices: List[F32]) -> Unit ! GltfError` (`animIndex < 0` evaluates bind pose)
+- `Version() -> String` — returns `"0.2.0"`.
 
 #### Output model
 
-- `GltfAsset`: `scenes: List[GltfScene]`, `defaultScene: I64` (`-1` when no scenes), `nodes: List[GltfNode]`, `meshes: List[GltfMesh]`, `materials: List[GltfMaterial]`, `textures: List[GltfTexture]`, `images: List[GltfImage]`; `DefaultScene() -> ?GltfScene`.
-- `GltfScene`: `name: String`, `roots: List[I64]`.
-- `GltfNode`: `name: String`, `mesh: ?I64`, `children: List[I64]`, `localMatrix: List[F32]`, `worldMatrix: List[F32]` (16 floats each, column-major, translation at indices 12..14).
-- `GltfMesh`: `name: String`, `primitives: List[GltfPrimitive]`.
-- `GltfPrimitive`: `attributes: List[GltfAttribute]`, `positions: List[F32]` (tightly packed XYZ), `normals: List[F32]` (tightly packed XYZ or empty), `texCoords: List[F32]` (tightly packed `TEXCOORD_0` UV or empty), `indices: List[U32]`, `vertexCount: I64`, `indexed: Bool` (`false` = sequential indices generated), `mode: I64` (glTF primitive mode, default `4` triangles), `material: ?I64`, `Attribute(semantic) -> ?GltfAttribute`.
-- `GltfAttribute`: `semantic: String`, `componentCount: I64`, `values: List[F32]` (`count * componentCount` values; all supported attribute types unpack to F32, with normalized integer conversion).
-- `GltfMaterial`: `name: String`, `baseColorFactor: List[F32]` (4 RGBA floats, default `[1,1,1,1]`), `metallicFactor: F32` (default `1`), `roughnessFactor: F32` (default `1`), `baseColorTexture: ?I64`, `normalTexture: ?I64`, `doubleSided: Bool`.
-- `GltfTexture`: `name: String`, `source: ?I64`, `sampler: ?I64`.
-- `GltfImage`: `name: String`, `mimeType: String`, `uri: String` (original URI, or `""` for bufferView images), `bytes: List[U8]` (raw decoded payload; image codec decoding is left to `png`/`image`).
-- Constants: `VERSION`, component type constants (`COMPONENT_UNSIGNED_BYTE`, `COMPONENT_UNSIGNED_SHORT`, `COMPONENT_UNSIGNED_INT`, `COMPONENT_FLOAT`), primitive modes (`MODE_POINTS` .. `MODE_TRIANGLE_FAN`), and default limit constants.
+- `GltfAsset`: `scenes`, `defaultScene`, `nodes`, `meshes`, `materials`, `textures`, `images`, `skins: List[GltfSkin]`, `animations: List[GltfAnimation]`, `cameras: List[GltfCamera]`; `DefaultScene() -> ?GltfScene`.
+- `GltfScene`: `name`, `roots`.
+- `GltfNode`: `name`, `mesh`, `children`, `localMatrix`, `worldMatrix` (16 column-major `F32`), `skin: ?I64`, `camera: ?I64`.
+- `GltfSkin`: `name`, `skeleton: ?I64`, `joints: List[I64]`, `inverseBindMatrices: List[F32]` (`joints.Len() * 16`).
+- `GltfInterpolation`: `.Step` | `.Linear` | `.CubicSpline`.
+- `GltfAnimSampler`: `inputs: List[F32]`, `outputs: List[F32]`, `interpolation: GltfInterpolation`.
+- `GltfAnimChannel`: `sampler: I64`, `targetNode: I64`, `targetPath: String` (`"translation"` / `"rotation"` / `"scale"`).
+- `GltfAnimation`: `name: String`, `samplers: List[GltfAnimSampler]`, `channels: List[GltfAnimChannel]`.
+- `GltfCamera`: `name`, `kind` (`"perspective"` / `"orthographic"`), `yfov`, `aspectRatio`, `xmag`, `ymag`, `znear`, `zfar`.
+- `GltfMesh`, `GltfPrimitive` (`Attribute(semantic) -> ?GltfAttribute`), `GltfAttribute`, `GltfMaterial`, `GltfTexture`, `GltfImage`.
+- Constants: `VERSION`, `COMPONENT_*`, `MODE_*`, `DEFAULT_MAX_*`.
 
-#### Limits and validation
+#### Limits and errors
 
-`Limits.Default()` returns:
+`Limits.Default()` sets `maxBytes = 67_108_864`, `maxNodes = 4_096`, `maxDepth = 128`, `maxVertices = 1_000_000`, `maxIndices = 3_000_000`. All fields must be strictly positive. `GltfErrorKind` covers `Parse`, `InvalidFormat`, `OutOfBounds`, `Unsupported`, `LimitExceeded`, and `Io`.
 
-| Field | Default | Meaning |
-| :--- | ---: | :--- |
-| `maxBytes` | `67_108_864` (64 MiB) | Maximum input document size **and** maximum cumulative decoded buffer + image bytes. |
-| `maxNodes` | `4096` | Maximum entries in `nodes`. |
-| `maxDepth` | `128` | Maximum node hierarchy depth (root nodes are depth 1). |
-| `maxVertices` | `1_000_000` | Maximum total decoded vertices across all primitives. |
-| `maxIndices` | `3_000_000` | Maximum total indices across all primitives (including generated indices for non-indexed primitives). |
+### Performance Baselines
 
-`Limits.Validate() -> Unit ! GltfError` rejects non-positive fields; every `Load*` entry point validates limits first. Custom limits are supported:
+Measured on `lin 0.21.3` (`aarch64-macos`), idle single-queue serial `lin bench . --samples 5 --time 200ms`:
 
-```lin
-let limits = gltf.Limits{ maxBytes: 16 * 1024 * 1024; maxNodes: 512; maxDepth: 32; maxVertices: 200_000; maxIndices: 600_000 }
-```
+| Benchmark | Before Median | After Median | Delta | Throughput | B/op | allocs/op |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `BenchLoadGrid50000` | 2.0 ms | **1.5 ms** | -25.0% (1.33x) | 740.3 MB/s (vs 565.0) | 2.9 MB -> 2.9 MB | 170 -> 176 |
+| `BenchDecodeFloatAligned150k` | - | **209.1 us** | 1.89x vs unaligned | 2.67 GB/s | 586.0 KB | 2 |
+| `BenchDecodeFloatUnaligned150k` | - | 395.6 us | new baseline | 1.41 GB/s | 586.0 KB | 2 |
+| `BenchSampleSkinMatrices64JointsLinear` | - | **60.0 us** | new baseline | - | 99 B | 2 |
+| `BenchSampleSkinMatrices64JointsCubic` | - | **42.3 us** | new baseline | - | 99 B | 2 |
 
-#### Errors
+Notes:
+- `BenchSampleSkinMatrices64Joints*` reuses `outMatrices` with zero output-list reallocation and uses stack scratch arrays for skeletons up to 128 nodes (measured `99 B / 2 allocs/op`).
+- `BenchDecodeFloatAligned150k` uses the 4x unrolled aligned little-endian `U32` load + `IsFiniteBitsF32` bitmask path while preserving full `Budget` and `NaN`/`Inf` validation.
 
-`GltfErrorKind`: `Parse` (malformed JSON/GLB container), `InvalidFormat` (semantic glTF violation such as bad stride/type/cycle/limits config), `OutOfBounds` (index/offset/accessor/index-value bounds), `Unsupported` (valid but out-of-MVP feature such as sparse accessors, required extensions, unsupported component/accessor types), `LimitExceeded`, and `Io` (missing/invalid external resource callback).
+### Known Limitations
 
-### Output Conventions
-
-- **Column-major matrices**: 16 `F32` values, `m[col * 4 + row]`; translation in `m[12..14]`; `worldMatrix = parent.worldMatrix * localMatrix`.
-- **Quaternions**: glTF order `(x, y, z, w)`, normalized before building the rotation matrix; zero-length quaternions are rejected.
-- **Vertex attributes**: all decoded to tightly packed `F32`; unsigned 8-bit/16-bit integer attributes with `normalized: true` are scaled by `255` or `65535` (`UNSIGNED_INT` with `normalized: true` is rejected per glTF 2.0 §3.6.2.2).
-- **Indices**: tightly packed `U32`; every index is validated against the primitive's vertex count. A primitive without `indices` gets `[0, 1, ..., vertexCount - 1]` and `indexed == false`.
-- **Images**: bytes are returned as stored/decoded from base64 or bufferView; `gltf` does not decode PNG/JPEG/WebP pixels (combine with the pure-Lin `png`/`image` packages).
-- **Materials**: omitted fields use glTF defaults (`baseColorFactor [1,1,1,1]`, `metallicFactor 1`, `roughnessFactor 1`, `doubleSided false`).
-
-### Known Limitations (v0.1 explicit non-goals)
-
-- **Draco compression** (`KHR_draco_mesh_compression` / required Draco extensions) is unsupported and rejected if listed in `extensionsRequired`.
-- **KTX2 / BasisU** compressed textures are unsupported (no transcoding; required extensions are rejected).
-- **Skinning and skeletal animation** are not implemented: `skins`, `inverseBindMatrices`, joint matrices, and animations are not extracted or applied; only static node/mesh transforms are resolved.
-- **Morph targets** (`primitive.targets`, morph weights) are not applied/decoded.
-- **Sparse accessors** are rejected with `.Unsupported`.
-- **Signed accessor component types** (`BYTE`, `SHORT`) and matrix types `MAT2`/`MAT3` are rejected with `.Unsupported`; only U8/U16/U32/F32 and `SCALAR`/`VEC2`/`VEC3`/`VEC4`/`MAT4` are supported.
-- **No glTF 1.0, no animation/skinning, no camera/light extraction, no texture sampler metadata objects, no image codec decoding, no file I/O**; external URIs must be resolved by the caller callback.
-- **Primitive modes**: modes 0..6 are preserved and decoded generically; triangle-strip/fan conversion is the renderer's responsibility.
-- **Extensions**: optional extensions are ignored; unknown `extensionsRequired` entries are rejected.
+- **Morph targets** (`primitive.targets`, `"weights"` animation channels) are not supported (returns `.Unsupported` for `"weights"` channels).
+- **Sparse accessors**, **Draco** (`KHR_draco_mesh_compression`), **KTX2 / BasisU**, and **meshopt** compression extensions are not supported.
+- **Signed accessor component types** (`BYTE`, `SHORT`) and `MAT2`/`MAT3` matrix accessor types are rejected with `.Unsupported`.
+- **Camera `aspectRatio == 0`** indicates the glTF convention "use the live rendering viewport aspect ratio".
+- **No glTF 1.0, light extraction, image pixel decoding, or file I/O**; external URIs must be resolved by the caller callback.
+- **Primitive modes** 0..6 are preserved as decoded; strip/fan triangulation is the renderer's responsibility.
 
 ### Development
 
 ```bash
 lin fmt --check .
 lin check --deny-warnings .
-lin test --no-cache .
-lin test --no-cache --race .
+lin test --no-cache -v .
+lin test --no-cache --race -v .
 ```
 
-The package contains no `std.ffi` / `@Extern` / `@Link`, no path dependencies, and only uses `std`/`core`. All `std.json` usage is confined to `src/json_fields.lin` and `src/json_extract.lin`.
+The package contains no `std.ffi` / `core.ffi` / `@Extern` / `@Link`, no path dependencies, and uses only `std` and `core`. All `std.json` usage is confined to `src/json_{anim,extract,fields,raw}.lin`.
 
 ### License
 

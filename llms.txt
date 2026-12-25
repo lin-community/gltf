@@ -1,4 +1,4 @@
-# Lin Programming Language — LLM Reference (lin 0.21.0)
+# Lin Programming Language — LLM Reference (lin 0.21.3)
 
 > Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
 
@@ -13,13 +13,14 @@
 - **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
 - **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
 
-## Module `src`
+## Module `gltf`
 glTF bufferView/accessor validation and decoding into tightly packed
 - `pub fun Load(data: List[U8], limits: Limits) -> Result[GltfAsset,GltfError]` — Loads a glTF 2.0 JSON or GLB asset with default external-resource behavior.
 - `pub fun LoadWithLoader(data: List[U8], loader: Func(String)->Option[List[U8]], limits: Limits) -> Result[GltfAsset,GltfError]` — Loads a glTF 2.0 JSON or GLB asset, resolving external buffer/image URIs via `loader`.
 - `pub fun LoadGlb(data: List[U8], limits: Limits) -> Result[GltfAsset,GltfError]` — Explicitly loads a binary GLB container.
 - `pub fun LoadGltf(data: List[U8], limits: Limits) -> Result[GltfAsset,GltfError]` — Explicitly loads a JSON `.gltf` document without an external resource loader.
 - `pub fun LoadGltfWithLoader(data: List[U8], loader: Func(String)->Option[List[U8]], limits: Limits) -> Result[GltfAsset,GltfError]` — Explicitly loads a JSON `.gltf` document, resolving external URIs via `loader`.
+- `pub fun SampleSkinMatrices(asset: GltfAsset, skinIndex: I64, animIndex: I64, timeSec: F64, var outMatrices: List[F32]) -> Result[Unit,GltfError]` — Evaluates skin `skinIndex` at animation clip `animIndex` (`< 0` uses bind pose `node.worldMatrix`)
 - `pub const VERSION: String` — Package version.
 - `pub const DEFAULT_MAX_BYTES: I64` — Default maximum input document size and cumulative decoded resource size (64 MiB).
 - `pub const DEFAULT_MAX_NODES: I64` — Default maximum number of nodes in the node hierarchy (4096).
@@ -47,7 +48,13 @@ glTF bufferView/accessor validation and decoding into tightly packed
 - `pub fun Limits.Default() -> Limits` — Returns the conservative default limits.
 - `pub fun Limits.Validate(self) -> Result[Unit,GltfError]` — Validates that every limit is strictly positive.
 - `pub struct GltfScene { pub name: String pub roots: List[I64] }` — A scene entry referencing one or more root nodes.
-- `pub struct GltfNode { pub name: String pub mesh: Option[I64] pub children: List[I64] pub localMatrix: List[F32] pub worldMatrix: List[F32] }` — A node in the glTF node hierarchy with resolved local and world matrices.
+- `pub enum GltfInterpolation { Step Linear CubicSpline }` — Keyframe interpolation mode defined by glTF 2.0 animations.
+- `pub struct GltfSkin { pub name: String pub skeleton: Option[I64] pub joints: List[I64] pub inverseBindMatrices: List[F32] }` — Decoded skeletal skin definition.
+- `pub struct GltfAnimSampler { pub inputs: List[F32] pub outputs: List[F32] pub interpolation: GltfInterpolation }` — Decoded animation sampler (keyframe timestamps and output values).
+- `pub struct GltfAnimChannel { pub sampler: I64 pub targetNode: I64 pub targetPath: String }` — Decoded animation channel binding a sampler to a node TRS property.
+- `pub struct GltfAnimation { pub name: String pub samplers: List[GltfAnimSampler] pub channels: List[GltfAnimChannel] }` — Decoded named animation clip.
+- `pub struct GltfCamera { pub name: String pub kind: String pub yfov: F32 pub aspectRatio: F32 pub xmag: F32 pub ymag: F32 pub znear: F32 pub zfar: F32 }` — Decoded glTF camera descriptor (`"perspective"` or `"orthographic"`).
+- `pub struct GltfNode { pub name: String pub mesh: Option[I64] pub children: List[I64] pub localMatrix: List[F32] pub worldMatrix: List[F32] pub skin: Option[I64] pub camera: Option[I64] /* private fields */ }` — A node in the glTF node hierarchy with resolved local and world matrices.
 - `pub struct GltfMesh { pub name: String pub primitives: List[GltfPrimitive] }` — A named mesh containing one or more primitives.
 - `pub struct GltfAttribute { pub semantic: String pub componentCount: I64 pub values: List[F32] }` — A decoded vertex attribute semantic (e.g. `POSITION`, `NORMAL`, `TEXCOORD_0`).
 - `pub struct GltfPrimitive { pub attributes: List[GltfAttribute] pub positions: List[F32] pub normals: List[F32] pub texCoords: List[F32] pub indices: List[U32] pub vertexCount: I64 pub indexed: Bool pub mode: I64 pub material: Option[I64] }` — A single mesh primitive with tightly packed `F32` attributes and `U32` indices.
@@ -55,6 +62,6 @@ glTF bufferView/accessor validation and decoding into tightly packed
 - `pub struct GltfMaterial { pub name: String pub baseColorFactor: List[F32] pub metallicFactor: F32 pub roughnessFactor: F32 pub baseColorTexture: Option[I64] pub normalTexture: Option[I64] pub doubleSided: Bool }` — A decoded PBR metallic-roughness material.
 - `pub struct GltfTexture { pub name: String pub source: Option[I64] pub sampler: Option[I64] }` — A texture reference into `images` and optional `samplers`.
 - `pub struct GltfImage { pub name: String pub mimeType: String pub uri: String pub bytes: List[U8] }` — A decoded image payload with mime type and raw bytes.
-- `pub struct GltfAsset { pub scenes: List[GltfScene] pub defaultScene: I64 pub nodes: List[GltfNode] pub meshes: List[GltfMesh] pub materials: List[GltfMaterial] pub textures: List[GltfTexture] pub images: List[GltfImage] }` — Top-level GPU-agnostic decoded glTF asset.
+- `pub struct GltfAsset { pub scenes: List[GltfScene] pub defaultScene: I64 pub nodes: List[GltfNode] pub meshes: List[GltfMesh] pub materials: List[GltfMaterial] pub textures: List[GltfTexture] pub images: List[GltfImage] pub skins: List[GltfSkin] pub animations: List[GltfAnimation] pub cameras: List[GltfCamera] /* private fields */ }` — Top-level GPU-agnostic decoded glTF asset.
 - `pub fun GltfAsset.DefaultScene(self) -> Option[GltfScene]` — Returns the scene selected by the asset's `scene` field (or scene 0 when omitted).
 

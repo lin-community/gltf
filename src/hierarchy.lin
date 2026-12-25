@@ -3,7 +3,11 @@
 import core.math
 
 fun F32ListToIdentity() -> List[F32] {
-	[1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32]
+	[
+		1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32,
+		0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32,
+		0.0 as F32, 1.0 as F32
+	]
 }
 
 fun Mat4Multiply(a: List[F32], b: List[F32]) -> List[F32] {
@@ -79,7 +83,24 @@ fun NodeLocalMatrix(raw: RawNode, ctx: String) -> List[F32] ! GltfError {
 	let sx = s[0] as F64
 	let sy = s[1] as F64
 	let sz = s[2] as F64
-	let out: List[F32] = [((1.0 - 2.0 * (yy + zz)) * sx) as F32, (2.0 * (xy + wz) * sx) as F32, (2.0 * (xz - wy) * sx) as F32, 0.0 as F32, (2.0 * (xy - wz) * sy) as F32, ((1.0 - 2.0 * (xx + zz)) * sy) as F32, (2.0 * (yz + wx) * sy) as F32, 0.0 as F32, (2.0 * (xz + wy) * sz) as F32, (2.0 * (yz - wx) * sz) as F32, ((1.0 - 2.0 * (xx + yy)) * sz) as F32, 0.0 as F32, t[0], t[1], t[2], 1.0 as F32]
+	let out: List[F32] = [
+		((1.0 - 2.0 * (yy + zz)) * sx) as F32,
+		(2.0 * (xy + wz) * sx) as F32,
+		(2.0 * (xz - wy) * sx) as F32,
+		0.0 as F32,
+		(2.0 * (xy - wz) * sy) as F32,
+		((1.0 - 2.0 * (xx + zz)) * sy) as F32,
+		(2.0 * (yz + wx) * sy) as F32,
+		0.0 as F32,
+		(2.0 * (xz + wy) * sz) as F32,
+		(2.0 * (yz - wx) * sz) as F32,
+		((1.0 - 2.0 * (xx + yy)) * sz) as F32,
+		0.0 as F32,
+		t[0],
+		t[1],
+		t[2],
+		1.0 as F32
+	]
 	.Ok(out)
 }
 
@@ -87,9 +108,18 @@ struct BuiltHierarchy {
 	nodes: List[GltfNode]
 	scenes: List[GltfScene]
 	defaultScene: I64
+	topoOrder: List[I64]
 }
 
-fun BuildHierarchy(rawNodes: List[RawNode], rawScenes: List[RawScene], rawDefaultScene: ?I64, meshCount: I64, limits: Limits) -> BuiltHierarchy ! GltfError {
+fun BuildHierarchy(
+	rawNodes: List[RawNode],
+	rawScenes: List[RawScene],
+	rawDefaultScene: ?I64,
+	meshCount: I64,
+	skinCount: I64,
+	cameraCount: I64,
+	limits: Limits
+) -> BuiltHierarchy ! GltfError {
 	let n = rawNodes.Len()
 	if n > limits.maxNodes {
 		return .Err(GltfError.New(.LimitExceeded, "nodes exceed maxNodes limit of " + limits.maxNodes.ToString()))
@@ -100,6 +130,22 @@ fun BuildHierarchy(rawNodes: List[RawNode], rawScenes: List[RawScene], rawDefaul
 			.Some(m) => {
 				if m < 0 || m >= meshCount {
 					return .Err(GltfError.New(.OutOfBounds, "nodes[" + i.ToString() + "]: mesh index out of range"))
+				}
+			}
+			.None => {}
+		}
+		match rawNodes[i].skin {
+			.Some(s) => {
+				if s < 0 || s >= skinCount {
+					return .Err(GltfError.New(.OutOfBounds, "nodes[" + i.ToString() + "]: skin index out of range"))
+				}
+			}
+			.None => {}
+		}
+		match rawNodes[i].camera {
+			.Some(c) => {
+				if c < 0 || c >= cameraCount {
+					return .Err(GltfError.New(.OutOfBounds, "nodes[" + i.ToString() + "]: camera index out of range"))
 				}
 			}
 			.None => {}
@@ -167,7 +213,10 @@ fun BuildHierarchy(rawNodes: List[RawNode], rawScenes: List[RawScene], rawDefaul
 		for ci < children.Len() {
 			let c = children[ci]
 			if depths[u] >= limits.maxDepth {
-				return .Err(GltfError.New(.LimitExceeded, "node hierarchy depth exceeds maxDepth limit of " + limits.maxDepth.ToString()))
+				return .Err(GltfError.New(
+					.LimitExceeded,
+					"node hierarchy depth exceeds maxDepth limit of " + limits.maxDepth.ToString()
+				))
 			}
 			depths.Set(c, depths[u] + 1)
 			worlds.Set(c, Mat4Multiply(worlds[u], localMats[c]))
@@ -181,12 +230,36 @@ fun BuildHierarchy(rawNodes: List[RawNode], rawScenes: List[RawScene], rawDefaul
 	let outNodes = List[GltfNode].WithCapacity(n)
 	i = 0
 	for i < n {
+		let rn = rawNodes[i]
+		let hasMat = match rn.matrix {
+			.Some(_) => true
+			.None => false
+		}
+		let restT: List[F32] = match rn.translation {
+			.Some(v) => v
+			.None => [0.0 as F32, 0.0 as F32, 0.0 as F32]
+		}
+		let restR: List[F32] = match rn.rotation {
+			.Some(v) => v
+			.None => [0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32]
+		}
+		let restS: List[F32] = match rn.scale {
+			.Some(v) => v
+			.None => [1.0 as F32, 1.0 as F32, 1.0 as F32]
+		}
 		outNodes.Push(GltfNode{
-			name: rawNodes[i].name
-			mesh: rawNodes[i].mesh
-			children: rawNodes[i].children
+			name: rn.name
+			mesh: rn.mesh
+			children: rn.children
 			localMatrix: localMats[i]
 			worldMatrix: worlds[i]
+			skin: rn.skin
+			camera: rn.camera
+			restTranslation: restT
+			restRotation: restR
+			restScale: restS
+			hasMatrix: hasMat
+			parentIndex: parent[i]
 		})
 		i += 1
 	}
@@ -234,5 +307,10 @@ fun BuildHierarchy(rawNodes: List[RawNode], rawScenes: List[RawScene], rawDefaul
 			}
 		}
 	}
-	.Ok(BuiltHierarchy{ nodes: outNodes; scenes: outScenes; defaultScene: defaultScene })
+	.Ok(BuiltHierarchy{
+		nodes: outNodes
+		scenes: outScenes
+		defaultScene: defaultScene
+		topoOrder: queue
+	})
 }

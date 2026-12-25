@@ -1,0 +1,600 @@
+@file:When(BuildTarget.IS_TEST)
+
+import core.math
+import core.mem
+import std.encoding
+import std.testing
+
+fun A_AppendU32LE(out: List[U8], v: U32) {
+	out.Push((v & 255u32) as U8)
+	out.Push(((v >> 8) & 255u32) as U8)
+	out.Push(((v >> 16) & 255u32) as U8)
+	out.Push(((v >> 24) & 255u32) as U8)
+}
+
+fun A_AppendF32LE(out: List[U8], v: F32) {
+	// SAFETY: F32 and U32 are both 4-byte plain value types; BitCast copies the raw IEEE 754 bit pattern.
+	let bits: U32 = unsafe { mem.BitCast[U32, F32](v) }
+	A_AppendU32LE(out, bits)
+}
+
+fun A_AppendF32s(out: List[U8], vals: List[F32]) {
+	var i: I64 = 0
+	for i < vals.Len() {
+		A_AppendF32LE(out, vals[i])
+		i += 1
+	}
+}
+
+fun A_ToBytes(s: String) -> List[U8] {
+	let out = List[U8].WithCapacity(s.Len())
+	out.AppendSlice(s.Bytes())
+	out
+}
+
+fun A_DataUri(bytes: List[U8]) -> String {
+	"data:application/octet-stream;base64," + encoding.Base64Encode(bytes.AsSlice())
+}
+
+fun A_NearF32(actual: F32, expected: F64, tol: F64) -> Bool {
+	let d = actual as F64 - expected
+	d <= tol && d >= -tol
+}
+
+fun A_AllFinite(vals: List[F32]) -> Bool {
+	var i: I64 = 0
+	for i < vals.Len() {
+		let v = vals[i]
+		if !(v == v && v - v == 0.0 as F32) {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+fun A_BuildGlb(json: String, bin: List[U8]) -> List[U8] {
+	let jb = List[U8].WithCapacity(json.Len() + 3)
+	jb.AppendSlice(json.Bytes())
+	for jb.Len() % 4 != 0 {
+		jb.Push(b' ')
+	}
+	let bb = List[U8].WithCapacity(bin.Len() + 3)
+	bb.AppendSlice(bin.AsSlice())
+	for bb.Len() % 4 != 0 {
+		bb.Push(0 as U8)
+	}
+	let total = 12 + 8 + jb.Len() + 8 + bb.Len()
+	let out = List[U8].WithCapacity(total)
+	A_AppendU32LE(out, 0x46546C67u32)
+	A_AppendU32LE(out, 2u32)
+	A_AppendU32LE(out, total as U32)
+	A_AppendU32LE(out, jb.Len() as U32)
+	A_AppendU32LE(out, 0x4E4F534Au32)
+	out.AppendSlice(jb.AsSlice())
+	A_AppendU32LE(out, bb.Len() as U32)
+	A_AppendU32LE(out, 0x004E4942u32)
+	out.AppendSlice(bb.AsSlice())
+	out
+}
+
+fun A_ExpectErrKind(t: ^testing.Test, label: String, res: GltfAsset ! GltfError, expected: GltfErrorKind) {
+	match res {
+		.Ok(_) => t.Fail(label + ": expected " + GltfErrorKindName(expected) + ", got Ok")
+		.Err(e) => t.Equal(GltfErrorKindName(e.kind), GltfErrorKindName(expected), label + ": " + e.message)
+	}
+}
+
+fun A_ExpectUnitErrKind(t: ^testing.Test, label: String, res: Unit ! GltfError, expected: GltfErrorKind) {
+	match res {
+		.Ok(_) => t.Fail(label + ": expected " + GltfErrorKindName(expected) + ", got Ok")
+		.Err(e) => t.Equal(GltfErrorKindName(e.kind), GltfErrorKindName(expected), label + ": " + e.message)
+	}
+}
+
+fun A_IdentityMat4() -> List[F32] {
+	[
+		1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32,
+		0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32,
+		0.0 as F32, 1.0 as F32
+	]
+}
+
+fun A_TranslateMat4(tx: F32, ty: F32, tz: F32) -> List[F32] {
+	[
+		1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32,
+		0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, tx, ty, tz, 1.0 as F32
+	]
+}
+
+// Reference byte-by-byte FLOAT decoder for differential testing against the aligned fast path.
+fun A_RefDecodeFloat(layout: AccessorLayout, buffers: List[BufferData]) -> List[F32] ! GltfError {
+	let total = layout.count * layout.components
+	let out = List[F32].WithCapacity(total)
+	if total == 0 {
+		return .Ok(out)
+	}
+	let data = buffers[layout.bufferIndex].bytes
+	var off = layout.offset
+	var e: I64 = 0
+	for e < layout.count {
+		var c: I64 = 0
+		for c < layout.components {
+			let at = off + c * 4
+			let bits = (data[at] as U32) | ((data[at + 1] as U32) << 8) | ((data[at + 2] as U32) << 16) |
+				((data[at + 3] as U32) << 24)
+			// SAFETY: F32 and U32 are both 4-byte plain value types.
+			let f: F32 = unsafe { mem.BitCast[F32, U32](bits) }
+			if !IsFiniteF32(f) {
+				return .Err(GltfError.New(.InvalidFormat, "non-finite"))
+			}
+			out.Push(f)
+			c += 1
+		}
+		off += layout.stride
+		e += 1
+	}
+	.Ok(out)
+}
+
+fun A_BuildSkinAnim64Glb(cubic: Bool) -> List[U8] {
+	let jointCount: I64 = 64
+	let keyCount: I64 = 4
+	let outCount: I64 = if cubic { keyCount * 3 } else { keyCount }
+	let bin = List[U8].WithCapacity(jointCount * 64 + keyCount * 4 + outCount * 12 + outCount * 16 + outCount * 12)
+	// IBM: 64 identity MAT4s
+	var j: I64 = 0
+	let id = A_IdentityMat4()
+	for j < jointCount {
+		A_AppendF32s(bin, id)
+		j += 1
+	}
+	let ibmBytes = jointCount * 64
+	// inputs: [0.0, 0.5, 1.0, 1.5]
+	let timesOff = bin.Len()
+	A_AppendF32s(bin, [0.0 as F32, 0.5 as F32, 1.0 as F32, 1.5 as F32])
+	let timesBytes = keyCount * 4
+	// translation outputs
+	let transOff = bin.Len()
+	var k: I64 = 0
+	for k < keyCount {
+		let v = k as F32 * 0.5 as F32
+		if cubic {
+			A_AppendF32s(bin, [0.1 as F32, 0.0 as F32, 0.0 as F32]) // inTangent
+			A_AppendF32s(bin, [v, 0.0 as F32, 0.0 as F32]) // value
+			A_AppendF32s(bin, [0.1 as F32, 0.0 as F32, 0.0 as F32]) // outTangent
+		} else {
+			A_AppendF32s(bin, [v, 0.0 as F32, 0.0 as F32])
+		}
+		k += 1
+	}
+	let transBytes = outCount * 12
+	// rotation outputs (rotate around Z)
+	let rotOff = bin.Len()
+	k = 0
+	for k < keyCount {
+		let ang = k as F64 * 0.35
+		let s = math.Sin(ang * 0.5) as F32
+		let c = math.Cos(ang * 0.5) as F32
+		if cubic {
+			A_AppendF32s(bin, [0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32])
+			A_AppendF32s(bin, [0.0 as F32, 0.0 as F32, s, c])
+			A_AppendF32s(bin, [0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32])
+		} else {
+			A_AppendF32s(bin, [0.0 as F32, 0.0 as F32, s, c])
+		}
+		k += 1
+	}
+	let rotBytes = outCount * 16
+
+	let sb = StringBuilder.New()
+	sb.Append(#"{"asset":{"version":"2.0"},"nodes":["#)
+	var joints = StringBuilder.New()
+	j = 0
+	for j < jointCount {
+		if j > 0 {
+			sb.Append(",")
+			joints.Append(",")
+		}
+		joints.Append(j.ToString())
+		sb.Append(#"{"name":"j"# + j.ToString() + #"","translation":[0,1,0]"#)
+		if j + 1 < jointCount {
+			sb.Append(#","children":["# + (j + 1).ToString() + "]")
+		}
+		sb.Append("}")
+		j += 1
+	}
+	let interp = if cubic { "CUBICSPLINE" } else { "LINEAR" }
+	sb.Append(#"],"skins":[{"name":"sk64","skeleton":0,"inverseBindMatrices":0,"joints":["# + joints.Build() + "]}]")
+	sb.Append(#","animations":[{"name":"walk","samplers":["#)
+	sb.Append(#"{"input":1,"output":2,"interpolation":""# + interp + "\"},")
+	sb.Append(#"{"input":1,"output":3,"interpolation":""# + interp + "\"}")
+	sb.Append(#"],"channels":["#)
+	j = 0
+	var firstCh = true
+	for j < jointCount {
+		if !firstCh {
+			sb.Append(",")
+		}
+		firstCh = false
+		sb.Append(#"{"sampler":0,"target":{"node":"# + j.ToString() + #","path":"translation"}},"#)
+		sb.Append(#"{"sampler":1,"target":{"node":"# + j.ToString() + #","path":"rotation"}}"#)
+		j += 1
+	}
+	sb.Append(#"]}],"accessors":["#)
+	sb.Append(#"{"bufferView":0,"componentType":5126,"count":"# + jointCount.ToString() + #","type":"MAT4"},"#)
+	sb.Append(#"{"bufferView":1,"componentType":5126,"count":"# + keyCount.ToString() + #","type":"SCALAR"},"#)
+	sb.Append(#"{"bufferView":2,"componentType":5126,"count":"# + outCount.ToString() + #","type":"VEC3"},"#)
+	sb.Append(#"{"bufferView":3,"componentType":5126,"count":"# + outCount.ToString() + #","type":"VEC4"}"#)
+	sb.Append(#"],"bufferViews":["#)
+	sb.Append(#"{"buffer":0,"byteOffset":0,"byteLength":"# + ibmBytes.ToString() + "},")
+	sb.Append(#"{"buffer":0,"byteOffset":"# + timesOff.ToString() + #","byteLength":"# + timesBytes.ToString() + "},")
+	sb.Append(#"{"buffer":0,"byteOffset":"# + transOff.ToString() + #","byteLength":"# + transBytes.ToString() + "},")
+	sb.Append(#"{"buffer":0,"byteOffset":"# + rotOff.ToString() + #","byteLength":"# + rotBytes.ToString() + "}")
+	sb.Append(#"],"buffers":[{"byteLength":"# + bin.Len().ToString() + "}]}")
+	A_BuildGlb(sb.Build(), bin)
+}
+
+@Test
+fun TestSkinAnimationsStepLinearCubicAndCameras(t: ^testing.Test) {
+	// 2-joint hierarchy with bind-pose IBMs, STEP/LINEAR/CUBICSPLINE animations, and 2 cameras.
+	let bin: List[U8] = []
+	// acc 0: 2 MAT4 IBMs (translate 0 and translate -1 on X)
+	A_AppendF32s(bin, A_IdentityMat4())
+	A_AppendF32s(bin, A_TranslateMat4(-1.0 as F32, 0.0 as F32, 0.0 as F32))
+	// acc 1: times [0.0, 1.0]
+	let tOff = bin.Len()
+	A_AppendF32s(bin, [0.0 as F32, 1.0 as F32])
+	// acc 2: STEP translation VEC3 [0,0,0], [4,0,0]
+	let sOff = bin.Len()
+	A_AppendF32s(bin, [0.0 as F32, 0.0 as F32, 0.0 as F32, 4.0 as F32, 0.0 as F32, 0.0 as F32])
+	// acc 3: LINEAR rotation 180 deg shortest arc: (0,0,0,1) -> (0,0,-1,0)
+	let rOff = bin.Len()
+	A_AppendF32s(bin, [
+		0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, -1.0 as F32,
+		0.0 as F32
+	])
+	// acc 4: CUBICSPLINE translation VEC3: k0=(in=0, val=0, out=3), k1=(in=3, val=1, out=0)
+	let cOff = bin.Len()
+	A_AppendF32s(bin, [
+		0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 3.0 as F32,
+		0.0 as F32, 0.0 as F32, 3.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32,
+		0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32
+	])
+
+	let json = #"{"asset":{"version":"2.0"},"nodes":[{"name":"root","children":[1],"camera":0},{"name":"tip","translation":[1,0,0],"camera":1,"skin":0}],"skins":[{"name":"rig","skeleton":0,"joints":[0,1],"inverseBindMatrices":0}],"cameras":[{"name":"persp","type":"perspective","perspective":{"yfov":1.0,"aspectRatio":1.5,"znear":0.1,"zfar":100.0}},{"name":"ortho","type":"orthographic","orthographic":{"xmag":2.0,"ymag":3.0,"znear":-1.0,"zfar":10.0}}],"animations":[{"name":"step","samplers":[{"input":1,"output":2,"interpolation":"STEP"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]},{"name":"lin","samplers":[{"input":1,"output":2,"interpolation":"LINEAR"},{"input":1,"output":3,"interpolation":"LINEAR"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}},{"sampler":1,"target":{"node":0,"path":"rotation"}}]},{"name":"cubic","samplers":[{"input":1,"output":4,"interpolation":"CUBICSPLINE"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"MAT4"},{"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR"},{"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"},{"bufferView":3,"componentType":5126,"count":2,"type":"VEC4"},{"bufferView":4,"componentType":5126,"count":6,"type":"VEC3"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":128},{"buffer":0,"byteOffset":"# +
+		tOff.ToString() + #","byteLength":8},{"buffer":0,"byteOffset":"# + sOff.ToString() +
+		#","byteLength":24},{"buffer":0,"byteOffset":"# + rOff.ToString() +
+		#","byteLength":32},{"buffer":0,"byteOffset":"# + cOff.ToString() +
+		#","byteLength":72}],"buffers":[{"byteLength":"# + bin.Len().ToString() + "}]}"
+
+	let asset = match Load(A_BuildGlb(json, bin), Limits.Default()) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail("load skinned glb failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(asset.skins.Len(), 1)
+	t.Equal(asset.skins[0].name, "rig")
+	t.Equal(asset.skins[0].skeleton, .Some(0))
+	t.Equal(asset.skins[0].joints.Len(), 2)
+	t.Equal(asset.skins[0].inverseBindMatrices.Len(), 32)
+	t.Equal(asset.nodes[0].camera, .Some(0))
+	t.Equal(asset.nodes[1].camera, .Some(1))
+	t.Equal(asset.nodes[1].skin, .Some(0))
+	t.Equal(asset.cameras.Len(), 2)
+	t.Equal(asset.cameras[0].kind, "perspective")
+	t.Assert(A_NearF32(asset.cameras[0].yfov, 1.0, 1e-5), "persp yfov")
+	t.Assert(A_NearF32(asset.cameras[0].aspectRatio, 1.5, 1e-5), "persp aspect")
+	t.Assert(A_NearF32(asset.cameras[0].zfar, 100.0, 1e-5), "persp zfar")
+	t.Equal(asset.cameras[1].kind, "orthographic")
+	t.Assert(A_NearF32(asset.cameras[1].xmag, 2.0, 1e-5), "ortho xmag")
+	t.Assert(A_NearF32(asset.cameras[1].ymag, 3.0, 1e-5), "ortho ymag")
+
+	var out: List[F32] = []
+	// Bind pose (animIndex = -1): both joint matrices should be identity.
+	match SampleSkinMatrices(asset, 0, -1, 0.0, var out) {
+		.Ok(_) => {
+			t.Equal(out.Len(), 32)
+			t.Assert(A_NearF32(out[0], 1.0, 1e-5) && A_NearF32(out[12], 0.0, 1e-5), "bind j0")
+			t.Assert(A_NearF32(out[16], 1.0, 1e-5) && A_NearF32(out[28], 0.0, 1e-5), "bind j1")
+		}
+		.Err(e) => t.Fail("bind pose failed: " + e.ToString())
+	}
+	let savedCap = out.Cap()
+
+	// STEP at t = 0.75 -> holds k0 translation = 0.0
+	match SampleSkinMatrices(asset, 0, 0, 0.75, var out) {
+		.Ok(_) => t.Assert(A_NearF32(out[12], 0.0, 1e-5), "step holds k0")
+		.Err(e) => t.Fail("step 0.75 failed: " + e.ToString())
+	}
+	t.Equal(out.Cap(), savedCap, "outMatrices capacity reused")
+	// STEP at t = 1.5 -> clamped to k1 translation = 4.0
+	match SampleSkinMatrices(asset, 0, 0, 1.5, var out) {
+		.Ok(_) => t.Assert(A_NearF32(out[12], 4.0, 1e-5), "step clamps end")
+		.Err(e) => t.Fail("step 1.5 failed: " + e.ToString())
+	}
+
+	// LINEAR at t = 0.5 -> translation = 2.0, rotation = 90 deg around -Z (dot=0, no flip needed)
+	match SampleSkinMatrices(asset, 0, 1, 0.5, var out) {
+		.Ok(_) => {
+			t.Assert(A_NearF32(out[12], 2.0, 1e-4), "linear tx=2")
+			// (0,0,0,1) to (0,0,-1,0) at u=0.5 -> -90 deg around Z: col0=(0,-1,0)
+			t.Assert(A_NearF32(out[0], 0.0, 1e-4) && A_NearF32(out[1], -1.0, 1e-4), "linear slerp 90deg")
+		}
+		.Err(e) => t.Fail("linear 0.5 failed: " + e.ToString())
+	}
+	// Explicit dot < 0 shortest-arc Slerp: (0,0,0,1) -> -(0,0,sin(60deg),cos(60deg)) = (0,0,-0.8660254,-0.5)
+	let negDot = SlerpQuat4(
+		[0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32],
+		[0.0 as F32, 0.0 as F32, -0.8660254 as F32, -0.5 as F32],
+		0.5
+	)
+	t.Assert(A_NearF32(negDot[2], 0.5, 1e-4) && A_NearF32(negDot[3], 0.8660254, 1e-4), "slerp shortest arc dot<0")
+
+	// CUBICSPLINE at t = 0.5: h00=0.5, h10=0.125, h01=0.5, h11=-0.125
+	// x = 0.5*0 + 0.125*3 + 0.5*1 + (-0.125)*3 = 0.5
+	match SampleSkinMatrices(asset, 0, 2, 0.5, var out) {
+		.Ok(_) => t.Assert(A_NearF32(out[12], 0.5, 1e-5), "cubicspline tx=0.5")
+		.Err(e) => t.Fail("cubic 0.5 failed: " + e.ToString())
+	}
+	t.Equal(out.Cap(), savedCap, "outMatrices capacity unchanged")
+}
+
+@Test
+fun TestSkinDefaultIdentityInverseBindMatrices(t: ^testing.Test) {
+	let json = #"{"asset":{"version":"2.0"},"nodes":[{"translation":[3,4,5]}],"skins":[{"joints":[0]}]}"#
+	let asset = match Load(A_ToBytes(json), Limits.Default()) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail("skin default ibm load failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(asset.skins[0].inverseBindMatrices.Len(), 16)
+	var out: List[F32] = []
+	match SampleSkinMatrices(asset, 0, -1, 0.0, var out) {
+		.Ok(_) => {
+			t.Assert(A_NearF32(out[12], 3.0, 1e-5), "tx=3")
+			t.Assert(A_NearF32(out[13], 4.0, 1e-5), "ty=4")
+			t.Assert(A_NearF32(out[14], 5.0, 1e-5), "tz=5")
+		}
+		.Err(e) => t.Fail("default ibm sample failed: " + e.ToString())
+	}
+}
+
+@Test
+fun TestAdversarialSkinAnimationAndCameraValidation(t: ^testing.Test) {
+	let lim = Limits.Default()
+	// Empty joints / joint OOB / skeleton OOB / node skin & camera OOB
+	A_ExpectErrKind(
+		t,
+		"empty joints",
+		Load(A_ToBytes(#"{"asset":{"version":"2.0"},"nodes":[{}],"skins":[{"joints":[]}]}"#), lim),
+		.InvalidFormat
+	)
+	A_ExpectErrKind(
+		t,
+		"joint OOB",
+		Load(A_ToBytes(#"{"asset":{"version":"2.0"},"nodes":[{}],"skins":[{"joints":[1]}]}"#), lim),
+		.OutOfBounds
+	)
+	A_ExpectErrKind(
+		t,
+		"skeleton OOB",
+		Load(A_ToBytes(#"{"asset":{"version":"2.0"},"nodes":[{}],"skins":[{"skeleton":5,"joints":[0]}]}"#), lim),
+		.OutOfBounds
+	)
+	A_ExpectErrKind(
+		t,
+		"node skin OOB",
+		Load(A_ToBytes(#"{"asset":{"version":"2.0"},"nodes":[{"skin":0}]}"#), lim),
+		.OutOfBounds
+	)
+	A_ExpectErrKind(
+		t,
+		"node camera OOB",
+		Load(A_ToBytes(#"{"asset":{"version":"2.0"},"nodes":[{"camera":0}]}"#), lim),
+		.OutOfBounds
+	)
+
+	// IBM length mismatch and wrong type
+	let ibmBuf: List[U8] = []
+	A_AppendF32s(ibmBuf, A_IdentityMat4())
+	let ibmMismatch = #"{"asset":{"version":"2.0"},"nodes":[{},{}],"skins":[{"joints":[0,1],"inverseBindMatrices":0}],"accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"MAT4"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":64}],"buffers":[{"byteLength":64,"uri":""# +
+		A_DataUri(ibmBuf) + "\"}]}"
+	A_ExpectErrKind(t, "IBM count mismatch", Load(A_ToBytes(ibmMismatch), lim), .InvalidFormat)
+	let ibmWrongType = #"{"asset":{"version":"2.0"},"nodes":[{}],"skins":[{"joints":[0],"inverseBindMatrices":0}],"accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"VEC4"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":16}],"buffers":[{"byteLength":16,"uri":""# +
+		A_DataUri(ibmBuf) + "\"}]}"
+	A_ExpectErrKind(t, "IBM wrong type", Load(A_ToBytes(ibmWrongType), lim), .InvalidFormat)
+
+	// Budget exceeded on IBM
+	A_ExpectErrKind(
+		t,
+		"IBM budget exceeded",
+		Load(
+			A_ToBytes(#"{"asset":{"version":"2.0"},"nodes":[{},{}],"skins":[{"joints":[0,1]}]}"#),
+			Limits{ maxBytes: 120 }
+		),
+		.LimitExceeded
+	)
+
+	// Non-increasing timestamps & CUBICSPLINE count != 3x & morph weights unsupported
+	let badTimeBuf: List[U8] = []
+	A_AppendF32s(
+		badTimeBuf,
+		[
+			1.0 as F32, 0.5 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32,
+			0.0 as F32
+		]
+	)
+	let badTime = #"{"asset":{"version":"2.0"},"nodes":[{}],"animations":[{"samplers":[{"input":0,"output":1,"interpolation":"LINEAR"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR"},{"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":8},{"buffer":0,"byteOffset":8,"byteLength":24}],"buffers":[{"byteLength":32,"uri":""# +
+		A_DataUri(badTimeBuf) + "\"}]}"
+	A_ExpectErrKind(t, "non-increasing anim timestamps", Load(A_ToBytes(badTime), lim), .InvalidFormat)
+
+	let badCubic = #"{"asset":{"version":"2.0"},"nodes":[{}],"animations":[{"samplers":[{"input":0,"output":1,"interpolation":"CUBICSPLINE"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],"accessors":[{"componentType":5126,"count":2,"type":"SCALAR"},{"componentType":5126,"count":2,"type":"VEC3"}]}"#
+	A_ExpectErrKind(t, "cubicspline output not 3x", Load(A_ToBytes(badCubic), lim), .InvalidFormat)
+
+	let morphDoc = #"{"asset":{"version":"2.0"},"nodes":[{}],"animations":[{"samplers":[{"input":0,"output":1}],"channels":[{"sampler":0,"target":{"node":0,"path":"weights"}}]}],"accessors":[{"componentType":5126,"count":1,"type":"SCALAR"},{"componentType":5126,"count":1,"type":"SCALAR"}]}"#
+	A_ExpectErrKind(t, "morph weights unsupported", Load(A_ToBytes(morphDoc), lim), .Unsupported)
+
+	let badComp = #"{"asset":{"version":"2.0"},"nodes":[{}],"animations":[{"samplers":[{"input":0,"output":1}],"channels":[{"sampler":0,"target":{"node":0,"path":"rotation"}}]}],"accessors":[{"componentType":5126,"count":1,"type":"SCALAR"},{"componentType":5126,"count":1,"type":"VEC3"}]}"#
+	A_ExpectErrKind(t, "rotation wrong output type", Load(A_ToBytes(badComp), lim), .InvalidFormat)
+
+	let sharedConflict = #"{"asset":{"version":"2.0"},"nodes":[{}],"animations":[{"samplers":[{"input":0,"output":1}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}},{"sampler":0,"target":{"node":0,"path":"rotation"}}]}],"accessors":[{"componentType":5126,"count":1,"type":"SCALAR"},{"componentType":5126,"count":1,"type":"VEC3"}]}"#
+	A_ExpectErrKind(t, "shared sampler conflicting target paths", Load(A_ToBytes(sharedConflict), lim), .InvalidFormat)
+
+	// Camera validation
+	A_ExpectErrKind(
+		t,
+		"unknown camera type",
+		Load(A_ToBytes(#"{"asset":{"version":"2.0"},"cameras":[{"type":"fisheye"}]}"#), lim),
+		.Unsupported
+	)
+	A_ExpectErrKind(
+		t,
+		"persp bad zfar",
+		Load(
+			A_ToBytes(#"{"asset":{"version":"2.0"},"cameras":[{"type":"perspective","perspective":{"yfov":1.0,"znear":2.0,"zfar":1.0}}]}"#),
+			lim
+		),
+		.InvalidFormat
+	)
+	A_ExpectErrKind(
+		t,
+		"ortho zero xmag",
+		Load(
+			A_ToBytes(#"{"asset":{"version":"2.0"},"cameras":[{"type":"orthographic","orthographic":{"xmag":0.0,"ymag":1.0,"znear":0.0,"zfar":1.0}}]}"#),
+			lim
+		),
+		.InvalidFormat
+	)
+
+	// SampleSkinMatrices runtime validation: NaN/Inf timeSec, OOB indices, matrix node, cycle fallback
+	let skinAsset = match Load(A_ToBytes(#"{"asset":{"version":"2.0"},"nodes":[{}],"skins":[{"joints":[0]}]}"#), lim) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail("minimal skin load failed: " + e.ToString())
+			return
+		}
+	}
+	var out: List[F32] = []
+	let nan = 0.0 / 0.0
+	let posInf = 1.0 / 0.0
+	let negInf = -1.0 / 0.0
+	A_ExpectUnitErrKind(t, "sample NaN time", SampleSkinMatrices(skinAsset, 0, -1, nan, var out), .InvalidFormat)
+	A_ExpectUnitErrKind(t, "sample +Inf time", SampleSkinMatrices(skinAsset, 0, -1, posInf, var out), .InvalidFormat)
+	A_ExpectUnitErrKind(t, "sample -Inf time", SampleSkinMatrices(skinAsset, 0, -1, negInf, var out), .InvalidFormat)
+	A_ExpectUnitErrKind(t, "sample skinIndex OOB", SampleSkinMatrices(skinAsset, 1, -1, 0.0, var out), .OutOfBounds)
+	A_ExpectUnitErrKind(t, "sample animIndex OOB", SampleSkinMatrices(skinAsset, 0, 0, 0.0, var out), .OutOfBounds)
+
+	// Manually constructed cyclic asset without topoOrder must fail cleanly.
+	let cyclicAsset = GltfAsset{
+		scenes: []
+		defaultScene: -1
+		nodes: [
+			GltfNode{
+				name: "a"
+				mesh: .None
+				children: [1]
+				localMatrix: A_IdentityMat4()
+				worldMatrix: A_IdentityMat4()
+			},
+			GltfNode{
+				name: "b"
+				mesh: .None
+				children: [0]
+				localMatrix: A_IdentityMat4()
+				worldMatrix: A_IdentityMat4()
+			}
+		]
+		meshes: []
+		materials: []
+		textures: []
+		images: []
+		skins: [
+			GltfSkin{
+				name: "s"
+				skeleton: .None
+				joints: [0]
+				inverseBindMatrices: A_IdentityMat4()
+			}
+		]
+		animations: [GltfAnimation{ name: "a"; samplers: []; channels: [] }]
+	}
+	A_ExpectUnitErrKind(
+		t,
+		"sample cyclic fallback",
+		SampleSkinMatrices(cyclicAsset, 0, 0, 0.0, var out),
+		.InvalidFormat
+	)
+
+	// Non-finite float in aligned 4x unrolled path (+Inf, -Inf, qNaN, sNaN)
+	let badBits: List[U32] = [0x7F800000u32, 0xFF800000u32, 0x7FC00000u32, 0x7F800001u32]
+	var bi: I64 = 0
+	for bi < badBits.Len() {
+		let buf: List[U8] = []
+		var k: I64 = 0
+		for k < 8 {
+			if k == bi + 4 {
+				A_AppendU32LE(buf, badBits[bi])
+			} else {
+				A_AppendF32LE(buf, 1.0 as F32)
+			}
+			k += 1
+		}
+		let l = AccessorLayout{
+			componentType: COMPONENT_FLOAT
+			componentSize: 4
+			components: 1
+			normalized: false
+			count: 8
+			bufferIndex: 0
+			offset: 0
+			stride: 4
+		}
+		let bds: List[BufferData] = [BufferData{ bytes: buf; length: buf.Len() }]
+		var bdg = Budget.New(lim)
+		match DecodeAccessorFloat(l, bds, "test", var bdg) {
+			.Ok(_) => t.Fail("aligned float decode must reject non-finite bits")
+			.Err(e) => t.Equal(GltfErrorKindName(e.kind), "InvalidFormat")
+		}
+		bi += 1
+	}
+
+	// Degenerate dt == 0 and zero-length quaternion must stay finite without divide-by-zero.
+	let eqSampler = GltfAnimSampler{
+		inputs: [0.5 as F32, 0.5 as F32]
+		outputs: [
+			0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32,
+			0.0 as F32
+		]
+		interpolation: .Linear
+	}
+	let zq = EvalSamplerQuat(eqSampler, 0.5)
+	t.Assert(A_NearF32(zq[3], 1.0, 1e-5), "zero-quat fallback w=1")
+	let cubicEq = GltfAnimSampler{
+		inputs: [0.5 as F32, 0.5 as F32]
+		outputs: [
+			0.0 as F32, 0.0 as F32, 0.0 as F32, 2.0 as F32, 3.0 as F32, 4.0 as F32, 0.0 as F32,
+			0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 5.0 as F32, 6.0 as F32,
+			7.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32
+		]
+		interpolation: .CubicSpline
+	}
+	let cv = EvalSamplerVec3(cubicEq, 0.5)
+	t.Assert(A_NearF32(cv[0], 2.0, 1e-5) && A_NearF32(cv[1], 3.0, 1e-5), "cubic dt==0 safe")
+
+	// Animating a node with matrix must be rejected.
+	let matAnimDoc = #"{"asset":{"version":"2.0"},"nodes":[{"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],"skins":[{"joints":[0]}],"animations":[{"samplers":[{"input":0,"output":1}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],"accessors":[{"componentType":5126,"count":1,"type":"SCALAR"},{"componentType":5126,"count":1,"type":"VEC3"}]}"#
+	match Load(A_ToBytes(matAnimDoc), lim) {
+		.Ok(a) => A_ExpectUnitErrKind(
+			t,
+			"animate matrix node",
+			SampleSkinMatrices(a, 0, 0, 0.0, var out),
+			.InvalidFormat
+		)
+		.Err(e) => t.Fail("matAnimDoc load failed: " + e.ToString())
+	}
+}

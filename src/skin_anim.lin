@@ -1,0 +1,282 @@
+//! Skin, keyframe animation, and camera validation and decoding for glTF 2.0.
+
+fun IsFiniteF64(v: F64) -> Bool {
+	v == v && v - v == 0.0
+}
+
+fun ValidateCamera(c: RawCamera, ctx: String) -> GltfCamera ! GltfError {
+	if c.kind == "perspective" {
+		if !(c.yfov > 0.0 as F32) {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ".perspective.yfov must be > 0"))
+		}
+		if !(c.znear > 0.0 as F32) {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ".perspective.znear must be > 0"))
+		}
+		if c.aspectRatio < 0.0 as F32 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ".perspective.aspectRatio must be >= 0"))
+		}
+		if c.zfar < 0.0 as F32 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ".perspective.zfar must be >= 0"))
+		}
+		if c.zfar > 0.0 as F32 && !(c.zfar > c.znear) {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ".perspective.zfar must be > znear"))
+		}
+	} else if c.kind == "orthographic" {
+		if c.xmag == 0.0 as F32 || c.ymag == 0.0 as F32 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ".orthographic xmag/ymag must be non-zero"))
+		}
+		if !(c.zfar > c.znear) {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ".orthographic.zfar must be > znear"))
+		}
+	} else {
+		return .Err(GltfError.New(.Unsupported, ctx + ": unsupported camera type " + c.kind))
+	}
+	.Ok(GltfCamera{
+		name: c.name
+		kind: c.kind
+		yfov: c.yfov
+		aspectRatio: c.aspectRatio
+		xmag: c.xmag
+		ymag: c.ymag
+		znear: c.znear
+		zfar: c.zfar
+	})
+}
+
+fun BuildCameras(rawCameras: List[RawCamera]) -> List[GltfCamera] ! GltfError {
+	let out = List[GltfCamera].WithCapacity(rawCameras.Len())
+	var i: I64 = 0
+	for i < rawCameras.Len() {
+		let ctx = "cameras[" + i.ToString() + "]"
+		out.Push(try ValidateCamera(rawCameras[i], ctx))
+		i += 1
+	}
+	.Ok(out)
+}
+
+fun BuildIdentityMatrices(count: I64, ctx: String, var budget: Budget) -> List[F32] ! GltfError {
+	let total = match SafeMulNonNeg(count, 16) {
+		.Some(n) => n
+		.None => return .Err(GltfError.New(.LimitExceeded, ctx + ": inverseBindMatrices count overflows"))
+	}
+	let decodedBytes = match SafeMulNonNeg(total, 4) {
+		.Some(n) => n
+		.None => return .Err(GltfError.New(.LimitExceeded, ctx + ": inverseBindMatrices bytes overflow"))
+	}
+	try budget.ChargeDecodedBytes(decodedBytes, ctx)
+	let out = List[F32].WithCapacity(total)
+	var j: I64 = 0
+	for j < count {
+		out.Push(1.0 as F32)
+		out.Push(0.0 as F32)
+		out.Push(0.0 as F32)
+		out.Push(0.0 as F32)
+		out.Push(0.0 as F32)
+		out.Push(1.0 as F32)
+		out.Push(0.0 as F32)
+		out.Push(0.0 as F32)
+		out.Push(0.0 as F32)
+		out.Push(0.0 as F32)
+		out.Push(1.0 as F32)
+		out.Push(0.0 as F32)
+		out.Push(0.0 as F32)
+		out.Push(0.0 as F32)
+		out.Push(0.0 as F32)
+		out.Push(1.0 as F32)
+		j += 1
+	}
+	.Ok(out)
+}
+
+fun BuildSkins(
+	rawSkins: List[RawSkin],
+	layouts: List[AccessorLayout],
+	buffers: List[BufferData],
+	nodeCount: I64,
+	var budget: Budget
+) -> List[GltfSkin] ! GltfError {
+	let out = List[GltfSkin].WithCapacity(rawSkins.Len())
+	var i: I64 = 0
+	for i < rawSkins.Len() {
+		let rs = rawSkins[i]
+		let ctx = "skins[" + i.ToString() + "]"
+		match rs.skeleton {
+			.Some(sk) => {
+				if sk < 0 || sk >= nodeCount {
+					return .Err(GltfError.New(.OutOfBounds, ctx + ": skeleton node index out of range"))
+				}
+			}
+			.None => {}
+		}
+		if rs.joints.Len() == 0 {
+			return .Err(GltfError.New(.InvalidFormat, ctx + ": joints must not be empty"))
+		}
+		var ji: I64 = 0
+		for ji < rs.joints.Len() {
+			let j = rs.joints[ji]
+			if j < 0 || j >= nodeCount {
+				return .Err(GltfError.New(.OutOfBounds, ctx + ": joint node index out of range"))
+			}
+			ji += 1
+		}
+		let ibms: List[F32] = match rs.inverseBindMatrices {
+			.Some(accIdx) => {
+				if accIdx < 0 || accIdx >= layouts.Len() {
+					return .Err(GltfError.New(.OutOfBounds, ctx + ": inverseBindMatrices accessor index out of range"))
+				}
+				let l = layouts[accIdx]
+				if l.componentType != COMPONENT_FLOAT || l.components != 16 || l.normalized {
+					return .Err(GltfError.New(.InvalidFormat, ctx + ": inverseBindMatrices must be FLOAT MAT4"))
+				}
+				if l.count != rs.joints.Len() {
+					return .Err(GltfError.New(.InvalidFormat, ctx + ": inverseBindMatrices count must equal joints length"))
+				}
+				try DecodeAccessorFloat(l, buffers, ctx + ".inverseBindMatrices", var budget)
+			}
+			.None => try BuildIdentityMatrices(rs.joints.Len(), ctx + ".inverseBindMatrices", var budget)
+		}
+		out.Push(GltfSkin{
+			name: rs.name
+			skeleton: rs.skeleton
+			joints: rs.joints
+			inverseBindMatrices: ibms
+		})
+		i += 1
+	}
+	.Ok(out)
+}
+
+fun ParseInterpolation(s: String, ctx: String) -> GltfInterpolation ! GltfError {
+	if s == "STEP" {
+		return .Ok(.Step)
+	}
+	if s == "LINEAR" {
+		return .Ok(.Linear)
+	}
+	if s == "CUBICSPLINE" {
+		return .Ok(.CubicSpline)
+	}
+	.Err(GltfError.New(.InvalidFormat, ctx + ": unsupported interpolation " + s))
+}
+
+fun BuildAnimations(
+	rawAnims: List[RawAnimation],
+	layouts: List[AccessorLayout],
+	buffers: List[BufferData],
+	nodeCount: I64,
+	var budget: Budget
+) -> List[GltfAnimation] ! GltfError {
+	let out = List[GltfAnimation].WithCapacity(rawAnims.Len())
+	var ai: I64 = 0
+	for ai < rawAnims.Len() {
+		let ra = rawAnims[ai]
+		let actx = "animations[" + ai.ToString() + "]"
+		let samplerCount = ra.samplers.Len()
+		let expectedComps = List[I64].WithCapacity(samplerCount)
+		var si: I64 = 0
+		for si < samplerCount {
+			expectedComps.Push(0)
+			si += 1
+		}
+		let channels = List[GltfAnimChannel].WithCapacity(ra.channels.Len())
+		var ci: I64 = 0
+		for ci < ra.channels.Len() {
+			let rc = ra.channels[ci]
+			let cctx = actx + ".channels[" + ci.ToString() + "]"
+			if rc.sampler < 0 || rc.sampler >= samplerCount {
+				return .Err(GltfError.New(.OutOfBounds, cctx + ": sampler index out of range"))
+			}
+			var targetNode: I64 = -1
+			match rc.targetNode {
+				.Some(tn) => {
+					if tn < 0 || tn >= nodeCount {
+						return .Err(GltfError.New(.OutOfBounds, cctx + ": target node index out of range"))
+					}
+					targetNode = tn
+				}
+				.None => {}
+			}
+			var comps: I64 = 0
+			if rc.targetPath == "translation" || rc.targetPath == "scale" {
+				comps = 3
+			} else if rc.targetPath == "rotation" {
+				comps = 4
+			} else if rc.targetPath == "weights" {
+				return .Err(GltfError.New(.Unsupported, cctx + ": morph target weights animation is not supported"))
+			} else {
+				return .Err(GltfError.New(.InvalidFormat, cctx + ": invalid target path " + rc.targetPath))
+			}
+			let prev = expectedComps[rc.sampler]
+			if prev != 0 && prev != comps {
+				return .Err(GltfError.New(.InvalidFormat, cctx + ": sampler shared by channels with incompatible output types"))
+			}
+			expectedComps.Set(rc.sampler, comps)
+			channels.Push(GltfAnimChannel{
+				sampler: rc.sampler
+				targetNode: targetNode
+				targetPath: rc.targetPath
+			})
+			ci += 1
+		}
+		let samplers = List[GltfAnimSampler].WithCapacity(samplerCount)
+		si = 0
+		for si < samplerCount {
+			let rs = ra.samplers[si]
+			let sctx = actx + ".samplers[" + si.ToString() + "]"
+			let interp = try ParseInterpolation(rs.interpolation, sctx)
+			if rs.input < 0 || rs.input >= layouts.Len() {
+				return .Err(GltfError.New(.OutOfBounds, sctx + ": input accessor index out of range"))
+			}
+			if rs.output < 0 || rs.output >= layouts.Len() {
+				return .Err(GltfError.New(.OutOfBounds, sctx + ": output accessor index out of range"))
+			}
+			let inLayout = layouts[rs.input]
+			if inLayout.componentType != COMPONENT_FLOAT || inLayout.components != 1 || inLayout.normalized {
+				return .Err(GltfError.New(.InvalidFormat, sctx + ": input accessor must be SCALAR FLOAT"))
+			}
+			if inLayout.count <= 0 {
+				return .Err(GltfError.New(.InvalidFormat, sctx + ": input accessor count must be > 0"))
+			}
+			let outLayout = layouts[rs.output]
+			if outLayout.componentType != COMPONENT_FLOAT || outLayout.normalized {
+				return .Err(GltfError.New(.InvalidFormat, sctx + ": output accessor must be FLOAT"))
+			}
+			let needComps = expectedComps[si]
+			if needComps != 0 && outLayout.components != needComps {
+				return .Err(GltfError.New(
+					.InvalidFormat,
+					sctx + ": output accessor must have " + needComps.ToString() + " components"
+				))
+			}
+			if needComps == 0 && outLayout.components != 1 && outLayout.components != 3 &&
+					outLayout.components != 4 {
+				return .Err(GltfError.New(.InvalidFormat, sctx + ": output accessor type is unsupported"))
+			}
+			let mult: I64 = match interp {
+				.CubicSpline => 3
+				_ => 1
+			}
+			let expectedOutCount = match SafeMulNonNeg(inLayout.count, mult) {
+				.Some(c) => c
+				.None => return .Err(GltfError.New(.LimitExceeded, sctx + ": expected output count overflows"))
+			}
+			if outLayout.count != expectedOutCount {
+				return .Err(GltfError.New(.InvalidFormat, sctx + ": output accessor count mismatch"))
+			}
+			let inputs = try DecodeAccessorFloat(inLayout, buffers, sctx + ".input", var budget)
+			var k: I64 = 1
+			for k < inputs.Len() {
+				if inputs[k] < inputs[k - 1] {
+					return .Err(GltfError.New(.InvalidFormat, sctx + ": input timestamps must be non-decreasing"))
+				}
+				k += 1
+			}
+			let outputs = try DecodeAccessorFloat(outLayout, buffers, sctx + ".output", var budget)
+			samplers.Push(GltfAnimSampler{ inputs: inputs; outputs: outputs; interpolation: interp })
+			si += 1
+		}
+		out.Push(GltfAnimation{ name: ra.name; samplers: samplers; channels: channels })
+		ai += 1
+	}
+	.Ok(out)
+}

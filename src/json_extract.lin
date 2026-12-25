@@ -65,6 +65,8 @@ fun ExtractNodes(root: json.JsonValue, limits: Limits) -> List[RawNode] ! GltfEr
 					.None => List[I64].New()
 				}
 				let mesh = try GetIntField(arr[i], "mesh", ctx)
+				let skin = try GetIntField(arr[i], "skin", ctx)
+				let camera = try GetIntField(arr[i], "camera", ctx)
 				let matrix = try GetF32ArrayField(arr[i], "matrix", ctx, 16)
 				let translation = try GetF32ArrayField(arr[i], "translation", ctx, 3)
 				let rotation = try GetF32ArrayField(arr[i], "rotation", ctx, 4)
@@ -73,6 +75,8 @@ fun ExtractNodes(root: json.JsonValue, limits: Limits) -> List[RawNode] ! GltfEr
 					name: name
 					children: children
 					mesh: mesh
+					skin: skin
+					camera: camera
 					matrix: matrix
 					translation: translation
 					rotation: rotation
@@ -88,7 +92,9 @@ fun ExtractNodes(root: json.JsonValue, limits: Limits) -> List[RawNode] ! GltfEr
 fun AttrSemanticExists(attrs: List[RawAttr], semantic: String) -> Bool {
 	var k: I64 = 0
 	for k < attrs.Len() {
-		if attrs[k].semantic == semantic { return true }
+		if attrs[k].semantic == semantic {
+			return true
+		}
 		k += 1
 	}
 	false
@@ -402,7 +408,10 @@ fun ExtractSamplerCount(root: json.JsonValue) -> I64 ! GltfError {
 fun JsonParseErrorToGltfError(e: json.JsonError) -> GltfError {
 	match e.kind {
 		.DuplicateKey => GltfError.New(.InvalidFormat, "json: duplicate object key: " + e.ToString())
-		.MaxDepthExceeded => GltfError.New(.LimitExceeded, "json: nesting exceeds depth limit of " + MAX_JSON_DEPTH.ToString())
+		.MaxDepthExceeded => GltfError.New(
+			.LimitExceeded,
+			"json: nesting exceeds depth limit of " + MAX_JSON_DEPTH.ToString()
+		)
 		_ => JsonParseErr(e.ToString())
 	}
 }
@@ -410,7 +419,12 @@ fun JsonParseErrorToGltfError(e: json.JsonError) -> GltfError {
 /// Validates strict JSON syntax and extracts every supported glTF JSON field into raw typed structs.
 fun ExtractGltf(jsonBytes: List[U8], limits: Limits) -> RawGltf ! GltfError {
 	let rawText = String.FromBytes(jsonBytes)
-	let text = if rawText.Len() >= 3 && rawText.ByteAt(0) == 0xEF as U8 && rawText.ByteAt(1) == 0xBB as U8 && rawText.ByteAt(2) == 0xBF as U8 { rawText.Slice(3, rawText.Len()) } else { rawText }
+	let text = if rawText.Len() >= 3 && rawText.ByteAt(0) == 0xEF as U8 &&
+			rawText.ByteAt(1) == 0xBB as U8 && rawText.ByteAt(2) == 0xBF as U8 {
+		rawText.Slice(3, rawText.Len())
+	} else {
+		rawText
+	}
 	let root: json.JsonValue = match json.JsonValue.Parse(text) {
 		.Ok(v) => v
 		.Err(e) => return .Err(JsonParseErrorToGltfError(e))
@@ -423,7 +437,7 @@ fun ExtractGltf(jsonBytes: List[U8], limits: Limits) -> RawGltf ! GltfError {
 	_ = try ExpectObject(assetV, "gltf.asset")
 	let version = try GetRequiredString(assetV, "version", "gltf.asset")
 	if version != "2.0" {
-		return .Err(GltfError.New(.Unsupported, "gltf.asset.version must be \"2.0\", got \"" + version + "\""))
+		return .Err(GltfError.New(.Unsupported, #"gltf.asset.version must be "2.0", got ""# + version + "\""))
 	}
 	let requiredExtensions = match try GetStringArrayField(root, "extensionsRequired", "gltf") {
 		.Some(xs) => xs
@@ -439,6 +453,9 @@ fun ExtractGltf(jsonBytes: List[U8], limits: Limits) -> RawGltf ! GltfError {
 	let materials = try ExtractMaterials(root)
 	let textures = try ExtractTextures(root)
 	let images = try ExtractImages(root)
+	let skins = try ExtractSkins(root)
+	let animations = try ExtractAnimations(root)
+	let cameras = try ExtractCameras(root)
 	let samplerCount = try ExtractSamplerCount(root)
 	.Ok(RawGltf{
 		scenes: scenes
@@ -451,6 +468,9 @@ fun ExtractGltf(jsonBytes: List[U8], limits: Limits) -> RawGltf ! GltfError {
 		materials: materials
 		textures: textures
 		images: images
+		skins: skins
+		animations: animations
+		cameras: cameras
 		requiredExtensions: requiredExtensions
 		samplerCount: samplerCount
 	})

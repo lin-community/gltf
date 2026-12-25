@@ -1,0 +1,209 @@
+//! Strict glTF JSON extraction for skins, animations, and cameras.
+//!
+//! Together with `src/json_{extract,fields,raw}.lin`, this confines all
+//! `std.json` usage to the JSON extraction layer.
+
+import std.json
+
+fun ExtractSkins(root: json.JsonValue) -> List[RawSkin] ! GltfError {
+	let arrOpt: ?List[json.JsonValue] = match GetField(root, "skins") {
+		.None => .None
+		.Some(v) => .Some(try ExpectArray(v, "gltf.skins"))
+	}
+	let out: List[RawSkin] = []
+	match arrOpt {
+		.None => .Ok(out)
+		.Some(arr) => {
+			var i: I64 = 0
+			for i < arr.Len() {
+				let ctx = "gltf.skins[" + i.ToString() + "]"
+				_ = try ExpectObject(arr[i], ctx)
+				let name = match try GetStringField(arr[i], "name", ctx) {
+					.Some(s) => s
+					.None => ""
+				}
+				let skeleton = try GetIntField(arr[i], "skeleton", ctx)
+				let inverseBindMatrices = try GetIntField(arr[i], "inverseBindMatrices", ctx)
+				let joints = match try GetIntArrayField(arr[i], "joints", ctx) {
+					.Some(js) => js
+					.None => return .Err(GltfError.New(.InvalidFormat, ctx + ".joints is required"))
+				}
+				if joints.Len() == 0 {
+					return .Err(GltfError.New(.InvalidFormat, ctx + ".joints must not be empty"))
+				}
+				out.Push(RawSkin{
+					name: name
+					skeleton: skeleton
+					joints: joints
+					inverseBindMatrices: inverseBindMatrices
+				})
+				i += 1
+			}
+			.Ok(out)
+		}
+	}
+}
+
+fun ExtractAnimSamplers(animObj: json.JsonValue, ctx: String) -> List[RawAnimSampler] ! GltfError {
+	let v = match GetField(animObj, "samplers") {
+		.Some(x) => x
+		.None => return .Err(GltfError.New(.InvalidFormat, ctx + ".samplers is required"))
+	}
+	let arr = try ExpectArray(v, ctx + ".samplers")
+	let out = List[RawAnimSampler].WithCapacity(arr.Len())
+	var i: I64 = 0
+	for i < arr.Len() {
+		let sctx = ctx + ".samplers[" + i.ToString() + "]"
+		_ = try ExpectObject(arr[i], sctx)
+		let input = try GetRequiredInt(arr[i], "input", sctx)
+		let output = try GetRequiredInt(arr[i], "output", sctx)
+		let interp = match try GetStringField(arr[i], "interpolation", sctx) {
+			.Some(s) => s
+			.None => "LINEAR"
+		}
+		if interp != "STEP" && interp != "LINEAR" && interp != "CUBICSPLINE" {
+			return .Err(GltfError.New(.InvalidFormat, sctx + ".interpolation must be STEP, LINEAR, or CUBICSPLINE"))
+		}
+		out.Push(RawAnimSampler{ input: input; output: output; interpolation: interp })
+		i += 1
+	}
+	.Ok(out)
+}
+
+fun ExtractAnimChannels(animObj: json.JsonValue, ctx: String) -> List[RawAnimChannel] ! GltfError {
+	let v = match GetField(animObj, "channels") {
+		.Some(x) => x
+		.None => return .Err(GltfError.New(.InvalidFormat, ctx + ".channels is required"))
+	}
+	let arr = try ExpectArray(v, ctx + ".channels")
+	let out = List[RawAnimChannel].WithCapacity(arr.Len())
+	var i: I64 = 0
+	for i < arr.Len() {
+		let cctx = ctx + ".channels[" + i.ToString() + "]"
+		_ = try ExpectObject(arr[i], cctx)
+		let sampler = try GetRequiredInt(arr[i], "sampler", cctx)
+		let targetV = match GetField(arr[i], "target") {
+			.Some(x) => x
+			.None => return .Err(GltfError.New(.InvalidFormat, cctx + ".target is required"))
+		}
+		let tctx = cctx + ".target"
+		_ = try ExpectObject(targetV, tctx)
+		let targetNode = try GetIntField(targetV, "node", tctx)
+		let targetPath = try GetRequiredString(targetV, "path", tctx)
+		out.Push(RawAnimChannel{ sampler: sampler; targetNode: targetNode; targetPath: targetPath })
+		i += 1
+	}
+	.Ok(out)
+}
+
+fun ExtractAnimations(root: json.JsonValue) -> List[RawAnimation] ! GltfError {
+	let arrOpt: ?List[json.JsonValue] = match GetField(root, "animations") {
+		.None => .None
+		.Some(v) => .Some(try ExpectArray(v, "gltf.animations"))
+	}
+	let out: List[RawAnimation] = []
+	match arrOpt {
+		.None => .Ok(out)
+		.Some(arr) => {
+			var i: I64 = 0
+			for i < arr.Len() {
+				let ctx = "gltf.animations[" + i.ToString() + "]"
+				_ = try ExpectObject(arr[i], ctx)
+				let name = match try GetStringField(arr[i], "name", ctx) {
+					.Some(s) => s
+					.None => ""
+				}
+				let samplers = try ExtractAnimSamplers(arr[i], ctx)
+				let channels = try ExtractAnimChannels(arr[i], ctx)
+				out.Push(RawAnimation{ name: name; samplers: samplers; channels: channels })
+				i += 1
+			}
+			.Ok(out)
+		}
+	}
+}
+
+fun GetRequiredF32(obj: json.JsonValue, key: String, ctx: String) -> F32 ! GltfError {
+	match try GetF32Field(obj, key, ctx) {
+		.Some(f) => .Ok(f)
+		.None => .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " is required"))
+	}
+}
+
+fun ExtractCameras(root: json.JsonValue) -> List[RawCamera] ! GltfError {
+	let arrOpt: ?List[json.JsonValue] = match GetField(root, "cameras") {
+		.None => .None
+		.Some(v) => .Some(try ExpectArray(v, "gltf.cameras"))
+	}
+	let out: List[RawCamera] = []
+	match arrOpt {
+		.None => .Ok(out)
+		.Some(arr) => {
+			var i: I64 = 0
+			for i < arr.Len() {
+				let ctx = "gltf.cameras[" + i.ToString() + "]"
+				_ = try ExpectObject(arr[i], ctx)
+				let name = match try GetStringField(arr[i], "name", ctx) {
+					.Some(s) => s
+					.None => ""
+				}
+				let kind = try GetRequiredString(arr[i], "type", ctx)
+				if kind == "perspective" {
+					let pV = match GetField(arr[i], "perspective") {
+						.Some(x) => x
+						.None => return .Err(GltfError.New(.InvalidFormat, ctx + ".perspective is required"))
+					}
+					let pctx = ctx + ".perspective"
+					_ = try ExpectObject(pV, pctx)
+					let yfov = try GetRequiredF32(pV, "yfov", pctx)
+					let znear = try GetRequiredF32(pV, "znear", pctx)
+					let aspectOpt = try GetF32Field(pV, "aspectRatio", pctx)
+					let zfarOpt = try GetF32Field(pV, "zfar", pctx)
+					let aspect: F32 = match aspectOpt {
+						.Some(a) => a
+						.None => 0.0 as F32
+					}
+					let zfar: F32 = match zfarOpt {
+						.Some(z) => z
+						.None => 0.0 as F32
+					}
+					out.Push(RawCamera{
+						name: name
+						kind: kind
+						yfov: yfov
+						aspectRatio: aspect
+						xmag: 0.0 as F32
+						ymag: 0.0 as F32
+						znear: znear
+						zfar: zfar
+					})
+				} else if kind == "orthographic" {
+					let oV = match GetField(arr[i], "orthographic") {
+						.Some(x) => x
+						.None => return .Err(GltfError.New(.InvalidFormat, ctx + ".orthographic is required"))
+					}
+					let octx = ctx + ".orthographic"
+					_ = try ExpectObject(oV, octx)
+					let xmag = try GetRequiredF32(oV, "xmag", octx)
+					let ymag = try GetRequiredF32(oV, "ymag", octx)
+					let znear = try GetRequiredF32(oV, "znear", octx)
+					let zfar = try GetRequiredF32(oV, "zfar", octx)
+					out.Push(RawCamera{
+						name: name
+						kind: kind
+						yfov: 0.0 as F32
+						aspectRatio: 0.0 as F32
+						xmag: xmag
+						ymag: ymag
+						znear: znear
+						zfar: zfar
+					})
+				} else {
+					return .Err(GltfError.New(.Unsupported, ctx + ": unsupported camera type " + kind))
+				}
+				i += 1
+			}
+			.Ok(out)
+		}
+	}
+}

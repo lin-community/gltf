@@ -21,6 +21,8 @@ struct RawNode {
 	name: String
 	children: List[I64]
 	mesh: ?I64
+	skin: ?I64
+	camera: ?I64
 	matrix: ?List[F32]
 	translation: ?List[F32]
 	rotation: ?List[F32]
@@ -77,6 +79,42 @@ struct RawImage {
 	mimeType: String
 }
 
+struct RawSkin {
+	name: String
+	skeleton: ?I64
+	joints: List[I64]
+	inverseBindMatrices: ?I64
+}
+
+struct RawAnimSampler {
+	input: I64
+	output: I64
+	interpolation: String
+}
+
+struct RawAnimChannel {
+	sampler: I64
+	targetNode: ?I64
+	targetPath: String
+}
+
+struct RawAnimation {
+	name: String
+	samplers: List[RawAnimSampler]
+	channels: List[RawAnimChannel]
+}
+
+struct RawCamera {
+	name: String
+	kind: String
+	yfov: F32
+	aspectRatio: F32
+	xmag: F32
+	ymag: F32
+	znear: F32
+	zfar: F32
+}
+
 struct RawGltf {
 	scenes: List[RawScene]
 	defaultScene: ?I64
@@ -88,6 +126,9 @@ struct RawGltf {
 	materials: List[RawMaterial]
 	textures: List[RawTexture]
 	images: List[RawImage]
+	skins: List[RawSkin]
+	animations: List[RawAnimation]
+	cameras: List[RawCamera]
 	requiredExtensions: List[String]
 	samplerCount: I64
 }

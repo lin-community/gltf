@@ -25,8 +25,11 @@ fun ValidateAttributeSemantic(semantic: String, layout: AccessorLayout, ctx: Str
 		if layout.components != 2 {
 			return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be VEC2"))
 		}
-		if layout.componentType == COMPONENT_FLOAT { return .Ok(.()) }
-		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) && layout.normalized {
+		if layout.componentType == COMPONENT_FLOAT {
+			return .Ok(.())
+		}
+		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) &&
+				layout.normalized {
 			return .Ok(.())
 		}
 		return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be FLOAT or normalized unsigned integer VEC2"))
@@ -35,8 +38,11 @@ fun ValidateAttributeSemantic(semantic: String, layout: AccessorLayout, ctx: Str
 		if layout.components != 3 && layout.components != 4 {
 			return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be VEC3 or VEC4"))
 		}
-		if layout.componentType == COMPONENT_FLOAT { return .Ok(.()) }
-		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) && layout.normalized {
+		if layout.componentType == COMPONENT_FLOAT {
+			return .Ok(.())
+		}
+		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) &&
+				layout.normalized {
 			return .Ok(.())
 		}
 		return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " has invalid component type"))
@@ -45,8 +51,11 @@ fun ValidateAttributeSemantic(semantic: String, layout: AccessorLayout, ctx: Str
 		if layout.components != 4 {
 			return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be VEC4"))
 		}
-		if layout.componentType == COMPONENT_FLOAT { return .Ok(.()) }
-		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) && layout.normalized {
+		if layout.componentType == COMPONENT_FLOAT {
+			return .Ok(.())
+		}
+		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) &&
+				layout.normalized {
 			return .Ok(.())
 		}
 		return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " has invalid component type"))
@@ -55,7 +64,8 @@ fun ValidateAttributeSemantic(semantic: String, layout: AccessorLayout, ctx: Str
 		if layout.components != 4 {
 			return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be VEC4"))
 		}
-		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) && !layout.normalized {
+		if (layout.componentType == COMPONENT_UNSIGNED_BYTE || layout.componentType == COMPONENT_UNSIGNED_SHORT) &&
+				!layout.normalized {
 			return .Ok(.())
 		}
 		return .Err(GltfError.New(.InvalidFormat, ctx + ": " + semantic + " must be unnormalized UNSIGNED_BYTE/UNSIGNED_SHORT VEC4"))
@@ -63,8 +73,13 @@ fun ValidateAttributeSemantic(semantic: String, layout: AccessorLayout, ctx: Str
 	.Ok(.())
 }
 
-fun BuildMeshes(rawMeshes: List[RawMesh], rawAccessors: List[RawAccessor], rawViews: List[RawBufferView], buffers: List[BufferData], materialCount: I64, var budget: Budget) -> List[GltfMesh] ! GltfError {
-	let layouts = try ValidateAllAccessors(rawAccessors, rawViews, buffers)
+fun BuildMeshes(
+	rawMeshes: List[RawMesh],
+	layouts: List[AccessorLayout],
+	buffers: List[BufferData],
+	materialCount: I64,
+	var budget: Budget
+) -> List[GltfMesh] ! GltfError {
 	let outMeshes = List[GltfMesh].WithCapacity(rawMeshes.Len())
 	var mi: I64 = 0
 	for mi < rawMeshes.Len() {
@@ -118,7 +133,10 @@ fun BuildMeshes(rawMeshes: List[RawMesh], rawAccessors: List[RawAccessor], rawVi
 				let a = prim.attributes[ai]
 				let l = layouts[a.accessor]
 				if l.count != vertexCount {
-					return .Err(GltfError.New(.InvalidFormat, ctx + ": attribute " + a.semantic + " count does not match POSITION count"))
+					return .Err(GltfError.New(
+						.InvalidFormat,
+						ctx + ": attribute " + a.semantic + " count does not match POSITION count"
+					))
 				}
 				try ValidateAttributeSemantic(a.semantic, l, ctx + ".attributes." + a.semantic)
 				ai += 1
@@ -154,8 +172,13 @@ fun BuildMeshes(rawMeshes: List[RawMesh], rawAccessors: List[RawAccessor], rawVi
 					if il.components != 1 {
 						return .Err(GltfError.New(.InvalidFormat, ctx + ": indices accessor must be SCALAR"))
 					}
-					if il.componentType != COMPONENT_UNSIGNED_BYTE && il.componentType != COMPONENT_UNSIGNED_SHORT && il.componentType != COMPONENT_UNSIGNED_INT {
-						return .Err(GltfError.New(.Unsupported, ctx + ": indices componentType must be UNSIGNED_BYTE/UNSIGNED_SHORT/UNSIGNED_INT"))
+					if il.componentType != COMPONENT_UNSIGNED_BYTE &&
+							il.componentType != COMPONENT_UNSIGNED_SHORT &&
+							il.componentType != COMPONENT_UNSIGNED_INT {
+						return .Err(GltfError.New(
+							.Unsupported,
+							ctx + ": indices componentType must be UNSIGNED_BYTE/UNSIGNED_SHORT/UNSIGNED_INT"
+						))
 					}
 					if il.normalized {
 						return .Err(GltfError.New(.InvalidFormat, ctx + ": indices accessor must not be normalized"))

@@ -20,19 +20,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Lin 0.21.0 (Unix)
+      - name: Install Lin 0.21.3 (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          LIN_NO_MODIFY_PATH=1 LIN_VERSION=0.21.0 curl -fsSL https://linlang-dev.github.io/lin/install.sh | sh
+          LIN_NO_MODIFY_PATH=1 LIN_VERSION=0.21.3 curl -fsSL https://linlang-dev.github.io/lin/install.sh | sh
           echo "$HOME/.lin/bin" >> "$GITHUB_PATH"
 
-      - name: Install Lin 0.21.0 (Windows)
+      - name: Install Lin 0.21.3 (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:LIN_NO_MODIFY_PATH = "1"
-          $env:LIN_VERSION = "0.21.0"
+          $env:LIN_VERSION = "0.21.3"
           irm https://linlang-dev.github.io/lin/install.ps1 | iex
           "$HOME\.lin\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
@@ -52,19 +52,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if grep -RInE 'std\.ffi|@Extern|@Link|curl|stty' src --include='*.lin' --exclude='*_test.lin'; then
+          if grep -RInE 'std\.ffi|core\.ffi|@Extern|@Link|curl|stty' src --include='*.lin' --exclude='*_test.lin'; then
             echo "::error::pure package contains FFI/external dependencies"
             exit 1
           fi
-          # All std.json usage must stay isolated in src/json_{extract,fields,raw}.lin.
-          if grep -RInE 'std\.json|import .*json' src --include='*.lin' --exclude='json_extract.lin' --exclude='json_fields.lin' --exclude='json_raw.lin' --exclude='*_test.lin'; then
-            echo "::error::std.json usage must be isolated in src/json_{extract,fields,raw}.lin"
+          # All std.json usage must stay isolated in src/json_{anim,extract,fields,raw}.lin.
+          if grep -RInE 'std\.json|import .*json' src --include='*.lin' --exclude='json_anim.lin' --exclude='json_extract.lin' --exclude='json_fields.lin' --exclude='json_raw.lin' --exclude='*_test.lin'; then
+            echo "::error::std.json usage must be isolated in src/json_{anim,extract,fields,raw}.lin"
             exit 1
           fi
 
       - name: Run tests
-        run: lin test --no-cache .
+        run: lin test --no-cache -v .
 
       - name: Race tests
         if: runner.os == 'Linux'
-        run: lin test --no-cache --race .
+        run: lin test --no-cache --race -v .
