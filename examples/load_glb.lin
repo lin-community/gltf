@@ -17,7 +17,7 @@ fun BuildTriangleGlb() -> List[U8] {
 	// Three FLOAT VEC3 positions: (0,0,0), (1,0,0), (0,1,0).
 	let posBits: List[U32] = [
 		0x00000000u32, 0x00000000u32, 0x00000000u32, 0x3F800000u32, 0x00000000u32, 0x00000000u32,
-		0x00000000u32, 0x3F800000u32, 0x00000000u32
+		0x00000000u32, 0x3F800000u32, 0x00000000u32,
 	]
 	var i: I64 = 0
 	for i < posBits.Len() {

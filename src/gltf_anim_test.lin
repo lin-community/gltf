@@ -96,14 +96,14 @@ fun A_IdentityMat4() -> List[F32] {
 	[
 		1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32,
 		0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32,
-		0.0 as F32, 1.0 as F32
+		0.0 as F32, 1.0 as F32,
 	]
 }
 
 fun A_TranslateMat4(tx: F32, ty: F32, tz: F32) -> List[F32] {
 	[
 		1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32,
-		0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, tx, ty, tz, 1.0 as F32
+		0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, tx, ty, tz, 1.0 as F32,
 	]
 }
 
@@ -189,7 +189,7 @@ fun A_BuildSkinAnim64Glb(cubic: Bool) -> List[U8] {
 
 	let sb = StringBuilder.New()
 	sb.Append(#"{"asset":{"version":"2.0"},"nodes":["#)
-	var joints = StringBuilder.New()
+	let joints = StringBuilder.New()
 	j = 0
 	for j < jointCount {
 		if j > 0 {
@@ -252,14 +252,14 @@ fun TestSkinAnimationsStepLinearCubicAndCameras(t: ^testing.Test) {
 	let rOff = bin.Len()
 	A_AppendF32s(bin, [
 		0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, -1.0 as F32,
-		0.0 as F32
+		0.0 as F32,
 	])
 	// acc 4: CUBICSPLINE translation VEC3: k0=(in=0, val=0, out=3), k1=(in=3, val=1, out=0)
 	let cOff = bin.Len()
 	A_AppendF32s(bin, [
 		0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 3.0 as F32,
 		0.0 as F32, 0.0 as F32, 3.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32,
-		0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32
+		0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32,
 	])
 
 	let json = #"{"asset":{"version":"2.0"},"nodes":[{"name":"root","children":[1],"camera":0},{"name":"tip","translation":[1,0,0],"camera":1,"skin":0}],"skins":[{"name":"rig","skeleton":0,"joints":[0,1],"inverseBindMatrices":0}],"cameras":[{"name":"persp","type":"perspective","perspective":{"yfov":1.0,"aspectRatio":1.5,"znear":0.1,"zfar":100.0}},{"name":"ortho","type":"orthographic","orthographic":{"xmag":2.0,"ymag":3.0,"znear":-1.0,"zfar":10.0}}],"animations":[{"name":"step","samplers":[{"input":1,"output":2,"interpolation":"STEP"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]},{"name":"lin","samplers":[{"input":1,"output":2,"interpolation":"LINEAR"},{"input":1,"output":3,"interpolation":"LINEAR"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}},{"sampler":1,"target":{"node":0,"path":"rotation"}}]},{"name":"cubic","samplers":[{"input":1,"output":4,"interpolation":"CUBICSPLINE"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"MAT4"},{"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR"},{"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"},{"bufferView":3,"componentType":5126,"count":2,"type":"VEC4"},{"bufferView":4,"componentType":5126,"count":6,"type":"VEC3"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":128},{"buffer":0,"byteOffset":"# +
@@ -329,7 +329,7 @@ fun TestSkinAnimationsStepLinearCubicAndCameras(t: ^testing.Test) {
 	let negDot = SlerpQuat4(
 		[0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32],
 		[0.0 as F32, 0.0 as F32, -0.8660254 as F32, -0.5 as F32],
-		0.5
+		0.5,
 	)
 	t.Assert(A_NearF32(negDot[2], 0.5, 1e-4) && A_NearF32(negDot[3], 0.8660254, 1e-4), "slerp shortest arc dot<0")
 
@@ -372,31 +372,31 @@ fun TestAdversarialSkinAnimationAndCameraValidation(t: ^testing.Test) {
 		t,
 		"empty joints",
 		Load(A_ToBytes(#"{"asset":{"version":"2.0"},"nodes":[{}],"skins":[{"joints":[]}]}"#), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 	A_ExpectErrKind(
 		t,
 		"joint OOB",
 		Load(A_ToBytes(#"{"asset":{"version":"2.0"},"nodes":[{}],"skins":[{"joints":[1]}]}"#), lim),
-		.OutOfBounds
+		.OutOfBounds,
 	)
 	A_ExpectErrKind(
 		t,
 		"skeleton OOB",
 		Load(A_ToBytes(#"{"asset":{"version":"2.0"},"nodes":[{}],"skins":[{"skeleton":5,"joints":[0]}]}"#), lim),
-		.OutOfBounds
+		.OutOfBounds,
 	)
 	A_ExpectErrKind(
 		t,
 		"node skin OOB",
 		Load(A_ToBytes(#"{"asset":{"version":"2.0"},"nodes":[{"skin":0}]}"#), lim),
-		.OutOfBounds
+		.OutOfBounds,
 	)
 	A_ExpectErrKind(
 		t,
 		"node camera OOB",
 		Load(A_ToBytes(#"{"asset":{"version":"2.0"},"nodes":[{"camera":0}]}"#), lim),
-		.OutOfBounds
+		.OutOfBounds,
 	)
 
 	// IBM length mismatch and wrong type
@@ -415,9 +415,9 @@ fun TestAdversarialSkinAnimationAndCameraValidation(t: ^testing.Test) {
 		"IBM budget exceeded",
 		Load(
 			A_ToBytes(#"{"asset":{"version":"2.0"},"nodes":[{},{}],"skins":[{"joints":[0,1]}]}"#),
-			Limits{ maxBytes: 120 }
+			Limits{ maxBytes: 120 },
 		),
-		.LimitExceeded
+		.LimitExceeded,
 	)
 
 	// Non-increasing timestamps & CUBICSPLINE count != 3x & morph weights unsupported
@@ -426,8 +426,8 @@ fun TestAdversarialSkinAnimationAndCameraValidation(t: ^testing.Test) {
 		badTimeBuf,
 		[
 			1.0 as F32, 0.5 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32,
-			0.0 as F32
-		]
+			0.0 as F32,
+		],
 	)
 	let badTime = #"{"asset":{"version":"2.0"},"nodes":[{}],"animations":[{"samplers":[{"input":0,"output":1,"interpolation":"LINEAR"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR"},{"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":8},{"buffer":0,"byteOffset":8,"byteLength":24}],"buffers":[{"byteLength":32,"uri":""# +
 		A_DataUri(badTimeBuf) + "\"}]}"
@@ -450,25 +450,25 @@ fun TestAdversarialSkinAnimationAndCameraValidation(t: ^testing.Test) {
 		t,
 		"unknown camera type",
 		Load(A_ToBytes(#"{"asset":{"version":"2.0"},"cameras":[{"type":"fisheye"}]}"#), lim),
-		.Unsupported
+		.Unsupported,
 	)
 	A_ExpectErrKind(
 		t,
 		"persp bad zfar",
 		Load(
 			A_ToBytes(#"{"asset":{"version":"2.0"},"cameras":[{"type":"perspective","perspective":{"yfov":1.0,"znear":2.0,"zfar":1.0}}]}"#),
-			lim
+			lim,
 		),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 	A_ExpectErrKind(
 		t,
 		"ortho zero xmag",
 		Load(
 			A_ToBytes(#"{"asset":{"version":"2.0"},"cameras":[{"type":"orthographic","orthographic":{"xmag":0.0,"ymag":1.0,"znear":0.0,"zfar":1.0}}]}"#),
-			lim
+			lim,
 		),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 
 	// SampleSkinMatrices runtime validation: NaN/Inf timeSec, OOB indices, matrix node, cycle fallback
@@ -507,7 +507,7 @@ fun TestAdversarialSkinAnimationAndCameraValidation(t: ^testing.Test) {
 				children: [0]
 				localMatrix: A_IdentityMat4()
 				worldMatrix: A_IdentityMat4()
-			}
+			},
 		]
 		meshes: []
 		materials: []
@@ -519,7 +519,7 @@ fun TestAdversarialSkinAnimationAndCameraValidation(t: ^testing.Test) {
 				skeleton: .None
 				joints: [0]
 				inverseBindMatrices: A_IdentityMat4()
-			}
+			},
 		]
 		animations: [GltfAnimation{ name: "a"; samplers: []; channels: [] }]
 	}
@@ -527,7 +527,7 @@ fun TestAdversarialSkinAnimationAndCameraValidation(t: ^testing.Test) {
 		t,
 		"sample cyclic fallback",
 		SampleSkinMatrices(cyclicAsset, 0, 0, 0.0, var out),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 
 	// Non-finite float in aligned 4x unrolled path (+Inf, -Inf, qNaN, sNaN)
@@ -568,7 +568,7 @@ fun TestAdversarialSkinAnimationAndCameraValidation(t: ^testing.Test) {
 		inputs: [0.5 as F32, 0.5 as F32]
 		outputs: [
 			0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32,
-			0.0 as F32
+			0.0 as F32,
 		]
 		interpolation: .Linear
 	}
@@ -579,7 +579,7 @@ fun TestAdversarialSkinAnimationAndCameraValidation(t: ^testing.Test) {
 		outputs: [
 			0.0 as F32, 0.0 as F32, 0.0 as F32, 2.0 as F32, 3.0 as F32, 4.0 as F32, 0.0 as F32,
 			0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 5.0 as F32, 6.0 as F32,
-			7.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32
+			7.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32,
 		]
 		interpolation: .CubicSpline
 	}
@@ -593,7 +593,7 @@ fun TestAdversarialSkinAnimationAndCameraValidation(t: ^testing.Test) {
 			t,
 			"animate matrix node",
 			SampleSkinMatrices(a, 0, 0, 0.0, var out),
-			.InvalidFormat
+			.InvalidFormat,
 		)
 		.Err(e) => t.Fail("matAnimDoc load failed: " + e.ToString())
 	}

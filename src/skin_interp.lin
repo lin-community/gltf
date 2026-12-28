@@ -62,7 +62,7 @@ fun SlerpQuat4(a: Array[F32, 4], b: Array[F32, 4], u: F64) -> Array[F32, 4] {
 	if dot > 0.9995 {
 		return NormalizeQuat4([
 			(ax + (bx - ax) * u) as F32, (ay + (by - ay) * u) as F32, (az + (bz - az) * u) as F32,
-			(aw + (bw - aw) * u) as F32
+			(aw + (bw - aw) * u) as F32,
 		])
 	}
 	if dot > 1.0 {
@@ -77,7 +77,7 @@ fun SlerpQuat4(a: Array[F32, 4], b: Array[F32, 4], u: F64) -> Array[F32, 4] {
 	let w1 = math.Sin(u * theta) / sinTheta
 	NormalizeQuat4([
 		(ax * w0 + bx * w1) as F32, (ay * w0 + by * w1) as F32, (az * w0 + bz * w1) as F32,
-		(aw * w0 + bw * w1) as F32
+		(aw * w0 + bw * w1) as F32,
 	])
 }
 
@@ -247,7 +247,7 @@ fun ComposeTrsMat4(
 	rw: F32,
 	sx: F32,
 	sy: F32,
-	sz: F32
+	sz: F32,
 ) -> Array[F32, 16] {
 	let q = NormalizeQuat4([rx, ry, rz, rw])
 	let nx = q[0] as F64
@@ -282,7 +282,7 @@ fun ComposeTrsMat4(
 		tx,
 		ty,
 		tz,
-		1.0 as F32
+		1.0 as F32,
 	]
 }
 

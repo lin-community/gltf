@@ -6,7 +6,7 @@ fun F32ListToIdentity() -> List[F32] {
 	[
 		1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32,
 		0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32,
-		0.0 as F32, 1.0 as F32
+		0.0 as F32, 1.0 as F32,
 	]
 }
 
@@ -99,7 +99,7 @@ fun NodeLocalMatrix(raw: RawNode, ctx: String) -> List[F32] ! GltfError {
 		t[0],
 		t[1],
 		t[2],
-		1.0 as F32
+		1.0 as F32,
 	]
 	.Ok(out)
 }
@@ -118,7 +118,7 @@ fun BuildHierarchy(
 	meshCount: I64,
 	skinCount: I64,
 	cameraCount: I64,
-	limits: Limits
+	limits: Limits,
 ) -> BuiltHierarchy ! GltfError {
 	let n = rawNodes.Len()
 	if n > limits.maxNodes {
@@ -215,7 +215,7 @@ fun BuildHierarchy(
 			if depths[u] >= limits.maxDepth {
 				return .Err(GltfError.New(
 					.LimitExceeded,
-					"node hierarchy depth exceeds maxDepth limit of " + limits.maxDepth.ToString()
+					"node hierarchy depth exceeds maxDepth limit of " + limits.maxDepth.ToString(),
 				))
 			}
 			depths.Set(c, depths[u] + 1)

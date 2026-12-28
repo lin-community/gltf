@@ -36,7 +36,7 @@ fun ValidateSkinSamplingInputs(asset: GltfAsset, skinIndex: I64, animIndex: I64,
 fun ComputeFallbackTopoAndParents(
 	nodes: List[GltfNode],
 	var parents: List[I64],
-	var order: List[I64]
+	var order: List[I64],
 ) -> Unit ! GltfError {
 	let n = nodes.Len()
 	parents.Clear()
@@ -155,7 +155,7 @@ fun ApplyAnimAndBuildWorlds(
 	touchedPtr: *U8,
 	trsPtr: *F32,
 	worldsPtr: *F32,
-	var outMatrices: List[F32]
+	var outMatrices: List[F32],
 ) -> Unit ! GltfError {
 	let nc = asset.nodes.Len()
 	var ci: I64 = 0
@@ -254,7 +254,7 @@ fun ApplyAnimAndBuildWorlds(
 					trsPtr[base + 6],
 					trsPtr[base + 7],
 					trsPtr[base + 8],
-					trsPtr[base + 9]
+					trsPtr[base + 9],
 				)
 			}
 			if parent < 0 {
@@ -326,7 +326,7 @@ pub fun SampleSkinMatrices(
 	skinIndex: I64,
 	animIndex: I64,
 	timeSec: F64,
-	var outMatrices: List[F32]
+	var outMatrices: List[F32],
 ) -> Unit ! GltfError {
 	try ValidateSkinSamplingInputs(asset, skinIndex, animIndex, timeSec)
 	let skin = asset.skins[skinIndex]
@@ -346,9 +346,9 @@ pub fun SampleSkinMatrices(
 		hasFallbackParents = true
 	}
 	if nc <= SKIN_STACK_MAX_NODES {
-		var touched: Array[U8, 128] = Array.Zero()
-		var trs: Array[F32, 1280] = Array.Zero()
-		var worlds: Array[F32, 2048] = Array.Zero()
+		let touched: Array[U8, 128] = Array.Zero()
+		let trs: Array[F32, 1280] = Array.Zero()
+		let worlds: Array[F32, 2048] = Array.Zero()
 		// SAFETY: stack arrays live for the full synchronous duration of ApplyAnimAndBuildWorlds and cannot be relocated by GC.
 		unsafe {
 			return ApplyAnimAndBuildWorlds(
@@ -362,7 +362,7 @@ pub fun SampleSkinMatrices(
 				touched.AsPtr(),
 				trs.AsPtr(),
 				worlds.AsPtr(),
-				var outMatrices
+				var outMatrices,
 			)
 		}
 	}
@@ -395,7 +395,7 @@ pub fun SampleSkinMatrices(
 				tp,
 				trsList.AsPtr(),
 				worldsList.AsPtr(),
-				var outMatrices
+				var outMatrices,
 			)
 		}
 	}

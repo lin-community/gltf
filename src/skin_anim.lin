@@ -93,7 +93,7 @@ fun BuildSkins(
 	layouts: List[AccessorLayout],
 	buffers: List[BufferData],
 	nodeCount: I64,
-	var budget: Budget
+	var budget: Budget,
 ) -> List[GltfSkin] ! GltfError {
 	let out = List[GltfSkin].WithCapacity(rawSkins.Len())
 	var i: I64 = 0
@@ -164,7 +164,7 @@ fun BuildAnimations(
 	layouts: List[AccessorLayout],
 	buffers: List[BufferData],
 	nodeCount: I64,
-	var budget: Budget
+	var budget: Budget,
 ) -> List[GltfAnimation] ! GltfError {
 	let out = List[GltfAnimation].WithCapacity(rawAnims.Len())
 	var ai: I64 = 0
@@ -245,7 +245,7 @@ fun BuildAnimations(
 			if needComps != 0 && outLayout.components != needComps {
 				return .Err(GltfError.New(
 					.InvalidFormat,
-					sctx + ": output accessor must have " + needComps.ToString() + " components"
+					sctx + ": output accessor must have " + needComps.ToString() + " components",
 				))
 			}
 			if needComps == 0 && outLayout.components != 1 && outLayout.components != 3 &&

@@ -47,7 +47,7 @@ fun LoadInternal(
 	loader: (String) -> ?List[U8],
 	hasLoader: Bool,
 	limits: Limits,
-	format: I64
+	format: I64,
 ) -> GltfAsset ! GltfError {
 	try limits.Validate()
 	if data.Len() > limits.maxBytes {
@@ -92,7 +92,7 @@ fun LoadInternal(
 		meshes.Len(),
 		skins.Len(),
 		cameras.Len(),
-		limits
+		limits,
 	)
 	.Ok(GltfAsset{
 		scenes: hierarchy.scenes
@@ -117,7 +117,7 @@ fun ResolveBuffers(
 	glbBin: ?List[U8],
 	loader: (String) -> ?List[U8],
 	hasLoader: Bool,
-	var budget: Budget
+	var budget: Budget,
 ) -> List[BufferData] ! GltfError {
 	var hasBinChunk = false
 	match glbBin {
@@ -190,7 +190,7 @@ fun ResolveImages(
 	buffers: List[BufferData],
 	loader: (String) -> ?List[U8],
 	hasLoader: Bool,
-	var budget: Budget
+	var budget: Budget,
 ) -> List[GltfImage] ! GltfError {
 	let out = List[GltfImage].WithCapacity(rawImages.Len())
 	var i: I64 = 0

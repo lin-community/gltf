@@ -176,7 +176,7 @@ fun ResolveUriResource(
 	loader: (String) -> ?List[U8],
 	hasLoader: Bool,
 	what: String,
-	maxDecodedBytes: I64
+	maxDecodedBytes: I64,
 ) -> List[U8] ! GltfError {
 	if uri.Len() == 0 {
 		return .Err(ResourceErr(.InvalidFormat, what + ": uri must not be empty"))

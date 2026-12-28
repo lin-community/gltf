@@ -145,7 +145,7 @@ fun T_GltfDataUriDoc(buffer: List[U8], tailJson: String) -> String {
 fun T_TrianglePositions() -> List[F32] {
 	[
 		0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32,
-		1.0 as F32, 0.0 as F32
+		1.0 as F32, 0.0 as F32,
 	]
 }
 
@@ -197,7 +197,7 @@ fun T_MustLoadWithLoader(
 	label: String,
 	data: List[U8],
 	loader: (String) -> ?List[U8],
-	lim: Limits
+	lim: Limits,
 ) -> GltfAsset {
 	match LoadWithLoader(data, loader, lim) {
 		.Ok(a) => a
@@ -223,7 +223,7 @@ fun T_ExpectLoadErr(t: ^testing.Test, label: String, result: GltfAsset ! GltfErr
 			t.Equal(
 				GltfErrorKindName(e.kind),
 				GltfErrorKindName(expected),
-				label + ": wrong error kind (" + e.message + ")"
+				label + ": wrong error kind (" + e.message + ")",
 			)
 			t.Assert(e.message.Len() > 0, label + ": empty error message")
 			t.Assert(e.ToString().Len() > 0, label + ": empty error ToString")
@@ -238,7 +238,7 @@ fun T_ExpectUnitErr(t: ^testing.Test, label: String, result: Unit ! GltfError, e
 			t.Equal(
 				GltfErrorKindName(e.kind),
 				GltfErrorKindName(expected),
-				label + ": wrong error kind (" + e.message + ")"
+				label + ": wrong error kind (" + e.message + ")",
 			)
 			t.Assert(e.ToString().Len() > 0, label + ": empty error ToString")
 		}
@@ -265,7 +265,7 @@ fun T_AssertF32List(t: ^testing.Test, actual: List[F32], expected: List[F64], la
 
 fun T_AssertIdentity(t: ^testing.Test, m: List[F32], label: String) {
 	let expected: List[F64] = [
-		1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0
+		1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 	]
 	T_AssertF32List(t, m, expected, label)
 }
@@ -489,7 +489,7 @@ fun TestMultiPrimitiveInterleavedAttributes(t: ^testing.Test) {
 	buf.Push(0 as U8)
 	T_AppendF32s(buf, [
 		2.0 as F32, 0.0 as F32, 0.0 as F32, 3.0 as F32, 0.0 as F32, 0.0 as F32, 2.0 as F32,
-		1.0 as F32, 0.0 as F32
+		1.0 as F32, 0.0 as F32,
 	])
 	buf.Push(2 as U8)
 	buf.Push(1 as U8)
@@ -549,7 +549,7 @@ fun TestEmbeddedDataUriMaterialsTexturesImages(t: ^testing.Test) {
 	buf.Push(0 as U8)
 	buf.Push(0 as U8)
 	let pngBytes: List[U8] = [
-		0x89 as U8, 0x50 as U8, 0x4E as U8, 0x47 as U8, 1 as U8, 2 as U8, 3 as U8, 4 as U8
+		0x89 as U8, 0x50 as U8, 0x4E as U8, 0x47 as U8, 1 as U8, 2 as U8, 3 as U8, 4 as U8,
 	]
 	var bi: I64 = 0
 	for bi < pngBytes.Len() {
@@ -673,54 +673,54 @@ fun TestNodeHierarchyTransformsAndScenes(t: ^testing.Test) {
 		t,
 		asset.nodes[0].localMatrix,
 		[0.0, 2.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 2.0, 3.0, 1.0],
-		"root local matrix"
+		"root local matrix",
 	)
 	T_AssertF32List(
 		t,
 		asset.nodes[0].worldMatrix,
 		[0.0, 2.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 2.0, 3.0, 1.0],
-		"root world matrix"
+		"root world matrix",
 	)
 	T_AssertF32List(
 		t,
 		asset.nodes[1].localMatrix,
 		[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 4.0, 5.0, 6.0, 1.0],
-		"childMatrix local"
+		"childMatrix local",
 	)
 	T_AssertF32List(
 		t,
 		asset.nodes[1].worldMatrix,
 		[0.0, 2.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, -9.0, 10.0, 15.0, 1.0],
-		"childMatrix world"
+		"childMatrix world",
 	)
 	T_AssertF32List(
 		t,
 		asset.nodes[2].localMatrix,
 		[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0],
-		"childTRS local"
+		"childTRS local",
 	)
 	T_AssertF32List(
 		t,
 		asset.nodes[2].worldMatrix,
 		[0.0, 2.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 2.0, 5.0, 1.0],
-		"childTRS world"
+		"childTRS world",
 	)
 	T_AssertF32List(
 		t,
 		asset.nodes[3].localMatrix,
 		[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0],
-		"grandchild local"
+		"grandchild local",
 	)
 	T_AssertF32List(
 		t,
 		asset.nodes[3].worldMatrix,
 		[0.0, 2.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, -1.0, 2.0, 5.0, 1.0],
-		"grandchild world"
+		"grandchild world",
 	)
 	T_AssertF32List(
 		t,
 		asset.nodes[4].worldMatrix,
 		[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 7.0, 8.0, 9.0, 1.0],
-		"root2 world"
+		"root2 world",
 	)
 }

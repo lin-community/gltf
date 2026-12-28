@@ -78,7 +78,7 @@ fun BuildMeshes(
 	layouts: List[AccessorLayout],
 	buffers: List[BufferData],
 	materialCount: I64,
-	var budget: Budget
+	var budget: Budget,
 ) -> List[GltfMesh] ! GltfError {
 	let outMeshes = List[GltfMesh].WithCapacity(rawMeshes.Len())
 	var mi: I64 = 0
@@ -135,7 +135,7 @@ fun BuildMeshes(
 				if l.count != vertexCount {
 					return .Err(GltfError.New(
 						.InvalidFormat,
-						ctx + ": attribute " + a.semantic + " count does not match POSITION count"
+						ctx + ": attribute " + a.semantic + " count does not match POSITION count",
 					))
 				}
 				try ValidateAttributeSemantic(a.semantic, l, ctx + ".attributes." + a.semantic)
@@ -177,7 +177,7 @@ fun BuildMeshes(
 							il.componentType != COMPONENT_UNSIGNED_INT {
 						return .Err(GltfError.New(
 							.Unsupported,
-							ctx + ": indices componentType must be UNSIGNED_BYTE/UNSIGNED_SHORT/UNSIGNED_INT"
+							ctx + ": indices componentType must be UNSIGNED_BYTE/UNSIGNED_SHORT/UNSIGNED_INT",
 						))
 					}
 					if il.normalized {

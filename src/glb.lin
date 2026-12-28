@@ -51,7 +51,7 @@ fun ParseGlb(data: List[U8]) -> GlbContainer ! GltfError {
 	if version != GLB_VERSION_2 {
 		return .Err(GltfError.New(
 			.Unsupported,
-			"glb: unsupported container version " + (version as I64).ToString() + " (expected 2)"
+			"glb: unsupported container version " + (version as I64).ToString() + " (expected 2)",
 		))
 	}
 	let declaredU32 = try GlbReadU32LE(data, 8, "header")

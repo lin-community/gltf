@@ -5,8 +5,8 @@
 
 import std.json
 
-fun ExtractSkins(root: json.JsonValue) -> List[RawSkin] ! GltfError {
-	let arrOpt: ?List[json.JsonValue] = match GetField(root, "skins") {
+fun ExtractSkins(root: json.Value) -> List[RawSkin] ! GltfError {
+	let arrOpt: ?List[json.Value] = match GetField(root, "skins") {
 		.None => .None
 		.Some(v) => .Some(try ExpectArray(v, "gltf.skins"))
 	}
@@ -44,7 +44,7 @@ fun ExtractSkins(root: json.JsonValue) -> List[RawSkin] ! GltfError {
 	}
 }
 
-fun ExtractAnimSamplers(animObj: json.JsonValue, ctx: String) -> List[RawAnimSampler] ! GltfError {
+fun ExtractAnimSamplers(animObj: json.Value, ctx: String) -> List[RawAnimSampler] ! GltfError {
 	let v = match GetField(animObj, "samplers") {
 		.Some(x) => x
 		.None => return .Err(GltfError.New(.InvalidFormat, ctx + ".samplers is required"))
@@ -70,7 +70,7 @@ fun ExtractAnimSamplers(animObj: json.JsonValue, ctx: String) -> List[RawAnimSam
 	.Ok(out)
 }
 
-fun ExtractAnimChannels(animObj: json.JsonValue, ctx: String) -> List[RawAnimChannel] ! GltfError {
+fun ExtractAnimChannels(animObj: json.Value, ctx: String) -> List[RawAnimChannel] ! GltfError {
 	let v = match GetField(animObj, "channels") {
 		.Some(x) => x
 		.None => return .Err(GltfError.New(.InvalidFormat, ctx + ".channels is required"))
@@ -96,8 +96,8 @@ fun ExtractAnimChannels(animObj: json.JsonValue, ctx: String) -> List[RawAnimCha
 	.Ok(out)
 }
 
-fun ExtractAnimations(root: json.JsonValue) -> List[RawAnimation] ! GltfError {
-	let arrOpt: ?List[json.JsonValue] = match GetField(root, "animations") {
+fun ExtractAnimations(root: json.Value) -> List[RawAnimation] ! GltfError {
+	let arrOpt: ?List[json.Value] = match GetField(root, "animations") {
 		.None => .None
 		.Some(v) => .Some(try ExpectArray(v, "gltf.animations"))
 	}
@@ -123,15 +123,15 @@ fun ExtractAnimations(root: json.JsonValue) -> List[RawAnimation] ! GltfError {
 	}
 }
 
-fun GetRequiredF32(obj: json.JsonValue, key: String, ctx: String) -> F32 ! GltfError {
+fun GetRequiredF32(obj: json.Value, key: String, ctx: String) -> F32 ! GltfError {
 	match try GetF32Field(obj, key, ctx) {
 		.Some(f) => .Ok(f)
 		.None => .Err(GltfError.New(.InvalidFormat, ctx + "." + key + " is required"))
 	}
 }
 
-fun ExtractCameras(root: json.JsonValue) -> List[RawCamera] ! GltfError {
-	let arrOpt: ?List[json.JsonValue] = match GetField(root, "cameras") {
+fun ExtractCameras(root: json.Value) -> List[RawCamera] ! GltfError {
+	let arrOpt: ?List[json.Value] = match GetField(root, "cameras") {
 		.None => .None
 		.Some(v) => .Some(try ExpectArray(v, "gltf.cameras"))
 	}

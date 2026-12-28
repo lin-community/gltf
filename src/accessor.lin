@@ -105,7 +105,7 @@ fun ComputeAccessorLayout(
 	acc: RawAccessor,
 	views: List[RawBufferView],
 	buffers: List[BufferData],
-	ctx: String
+	ctx: String,
 ) -> AccessorLayout ! GltfError {
 	if acc.sparse {
 		return .Err(AccessorErr(.Unsupported, ctx + ": sparse accessors are not supported"))
@@ -231,7 +231,7 @@ fun ComputeAccessorLayout(
 fun ValidateAllAccessors(
 	accessors: List[RawAccessor],
 	views: List[RawBufferView],
-	buffers: List[BufferData]
+	buffers: List[BufferData],
 ) -> List[AccessorLayout] ! GltfError {
 	let out: List[AccessorLayout] = List[AccessorLayout].WithCapacity(accessors.Len())
 	var i: I64 = 0
@@ -251,7 +251,7 @@ fun DecodeAccessorFloat(
 	layout: AccessorLayout,
 	buffers: List[BufferData],
 	ctx: String,
-	var budget: Budget
+	var budget: Budget,
 ) -> List[F32] ! GltfError {
 	let total = match SafeMulNonNeg(layout.count, layout.components) {
 		.Some(n) => n
@@ -460,7 +460,7 @@ fun DecodeAccessorIndices(
 	layout: AccessorLayout,
 	buffers: List[BufferData],
 	vertexCount: I64,
-	var budget: Budget
+	var budget: Budget,
 ) -> List[U32] ! GltfError {
 	if layout.componentType != COMPONENT_UNSIGNED_BYTE &&
 			layout.componentType != COMPONENT_UNSIGNED_SHORT &&
@@ -577,7 +577,7 @@ fun DecodeAccessorIndices(
 	if bad {
 		return .Err(AccessorErr(
 			.OutOfBounds,
-			"indices: index " + badIndex.ToString() + " out of vertex range " + vertexCount.ToString()
+			"indices: index " + badIndex.ToString() + " out of vertex range " + vertexCount.ToString(),
 		))
 	}
 	.Ok(out)

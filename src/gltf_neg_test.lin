@@ -12,7 +12,7 @@ fun TestNegativeJsonSyntaxAndAsset(t: ^testing.Test) {
 		t,
 		"json leading zero",
 		Load(T_StringToBytes(#"{"asset":{"version":"2.0"},"scene":01}"#), lim),
-		.Parse
+		.Parse,
 	)
 	T_ExpectLoadErr(t, "json invalid utf8", Load([0xFF as U8, 0xFE as U8, 0xFD as U8], lim), .Parse)
 	T_ExpectLoadErr(t, "json empty", Load([], lim), .Parse)
@@ -24,45 +24,45 @@ fun TestNegativeJsonSyntaxAndAsset(t: ^testing.Test) {
 		t,
 		"json required draco extension",
 		Load(T_StringToBytes(#"{"asset":{"version":"2.0"},"extensionsRequired":["KHR_draco_mesh_compression"]}"#), lim),
-		.Unsupported
+		.Unsupported,
 	)
 	T_ExpectLoadErr(
 		t,
 		"json bad children type",
 		Load(T_StringToBytes(#"{"asset":{"version":"2.0"},"nodes":[{"children":"bad"}]}"#), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 	T_ExpectLoadErr(
 		t,
 		"json bad translation length",
 		Load(T_StringToBytes(#"{"asset":{"version":"2.0"},"nodes":[{"translation":[1,2]}]}"#), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 	T_ExpectLoadErr(
 		t,
 		"json bad baseColorFactor length",
 		Load(
 			T_StringToBytes(#"{"asset":{"version":"2.0"},"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[1,1,1]}}]}"#),
-			lim
+			lim,
 		),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 	T_ExpectLoadErr(
 		t,
 		"json duplicate attribute semantic",
 		Load(
 			T_StringToBytes(#"{"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":{"POSITION":0,"POSITION":0}}]}]}"#),
-			lim
+			lim,
 		),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 	T_ExpectLoadErr(
 		t,
 		"json duplicate object key",
 		Load(T_StringToBytes(#"{"asset":{"version":"2.0"},"scene":0,"scene":1}"#), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
-	var deep = StringBuilder.New()
+	let deep = StringBuilder.New()
 	deep.Append(#"{"asset":{"version":"2.0"},"extras":"#)
 	var di: I64 = 0
 	for di < MAX_JSON_DEPTH {
@@ -105,7 +105,7 @@ fun TestNegativeLimitsAndBudgets(t: ^testing.Test) {
 		t,
 		"external buffer exceeds maxBytes",
 		LoadWithLoader(bigDoc, T_BigResourceLoader, Limits{ maxBytes: 500 }),
-		.LimitExceeded
+		.LimitExceeded,
 	)
 
 	let shortDoc = T_StringToBytes(#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":100,"uri":"mesh.bin"}]}"#)
@@ -113,7 +113,7 @@ fun TestNegativeLimitsAndBudgets(t: ^testing.Test) {
 		t,
 		"external buffer shorter than byteLength",
 		LoadWithLoader(shortDoc, T_ExtLoader, lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 }
 
@@ -138,7 +138,7 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 		t,
 		"accessor out of view bounds",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accBounds + "," + view36)), lim),
-		.OutOfBounds
+		.OutOfBounds,
 	)
 
 	// BufferView exceeds buffer.
@@ -147,7 +147,7 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 		t,
 		"bufferView out of buffer bounds",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, viewBig)), lim),
-		.OutOfBounds
+		.OutOfBounds,
 	)
 
 	// BufferView offset + length overflows I64.
@@ -156,7 +156,7 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 		t,
 		"bufferView offset overflow",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, viewOverflow)), lim),
-		.OutOfBounds
+		.OutOfBounds,
 	)
 
 	// BufferView index points to missing buffer.
@@ -165,7 +165,7 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 		t,
 		"bufferView buffer index out of range",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, viewBufferOob)), lim),
-		.OutOfBounds
+		.OutOfBounds,
 	)
 
 	// Accessor points to missing bufferView.
@@ -174,7 +174,7 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 		t,
 		"accessor bufferView index out of range",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accViewOob + "," + view36)), lim),
-		.OutOfBounds
+		.OutOfBounds,
 	)
 
 	// Accessor end offset overflow.
@@ -183,7 +183,7 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 		t,
 		"accessor end offset overflow",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accOverflow + "," + view36)), lim),
-		.OutOfBounds
+		.OutOfBounds,
 	)
 
 	// byteStride violations (validated on bufferView).
@@ -192,28 +192,28 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 		t,
 		"byteStride zero",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, strideZeroView)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 	let strideUnalignedView = #""bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36,"byteStride":6}]"#
 	T_ExpectLoadErr(
 		t,
 		"byteStride not multiple of 4",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, strideUnalignedView)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 	let strideTooBigView = #""bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36,"byteStride":256}]"#
 	T_ExpectLoadErr(
 		t,
 		"byteStride too large",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, strideTooBigView)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 	let strideSmallView = #""bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":64,"byteStride":8}]"#
 	T_ExpectLoadErr(
 		t,
 		"byteStride smaller than element",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accPos + "," + strideSmallView)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 
 	// Misaligned accessor offset.
@@ -222,7 +222,7 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 		t,
 		"accessor misaligned offset",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accMisaligned + "," + view36)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 	// Accessor byteOffset itself must be component-aligned even when view.byteOffset makes the sum aligned.
 	let viewOffset2 = #""bufferViews":[{"buffer":0,"byteOffset":2,"byteLength":36}]"#
@@ -230,7 +230,7 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 		t,
 		"accessor unaligned byteOffset with aligned absolute offset",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accMisaligned + "," + viewOffset2)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 
 	// normalized=true on FLOAT is invalid.
@@ -239,7 +239,7 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 		t,
 		"normalized float accessor",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accNormFloat + "," + view36)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 
 	// normalized=true on UNSIGNED_INT is invalid per glTF 2.0.
@@ -248,7 +248,7 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 		t,
 		"normalized unsigned int accessor",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accNormU32 + "," + view36)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 
 	// Unsupported componentType / accessor type / sparse.
@@ -257,28 +257,28 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 		t,
 		"unsupported signed byte component",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accByte + "," + view36)), lim),
-		.Unsupported
+		.Unsupported,
 	)
 	let accUnknownComp = #""accessors":[{"bufferView":0,"componentType":9999,"count":1,"type":"VEC3"}]"#
 	T_ExpectLoadErr(
 		t,
 		"unsupported unknown componentType",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accUnknownComp + "," + view36)), lim),
-		.Unsupported
+		.Unsupported,
 	)
 	let accMat2 = #""accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"MAT2"}]"#
 	T_ExpectLoadErr(
 		t,
 		"unsupported MAT2 accessor type",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accMat2 + "," + view36)), lim),
-		.Unsupported
+		.Unsupported,
 	)
 	let accSparse = #""accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"VEC3","sparse":{}}]"#
 	T_ExpectLoadErr(
 		t,
 		"sparse accessor unsupported",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accSparse + "," + view36)), lim),
-		.Unsupported
+		.Unsupported,
 	)
 
 	// Optional bufferView absent must have byteOffset 0 and decode zero.
@@ -287,7 +287,7 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 		t,
 		"accessor without view nonzero offset",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accNoViewOffset)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 
 	// Negative values.
@@ -296,21 +296,21 @@ fun TestNegativeAccessorLayoutsAndStrides(t: ^testing.Test) {
 		t,
 		"accessor negative count",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accNegCount + "," + view36)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 	let accNegOffset = #""accessors":[{"bufferView":0,"byteOffset":-4,"componentType":5126,"count":1,"type":"VEC3"}]"#
 	T_ExpectLoadErr(
 		t,
 		"accessor negative offset",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, accNegOffset + "," + view36)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 	let viewNegOffset = #""bufferViews":[{"buffer":0,"byteOffset":-1,"byteLength":4}]"#
 	T_ExpectLoadErr(
 		t,
 		"bufferView negative offset",
 		Load(T_StringToBytes(T_GltfDataUriDoc(buf, viewNegOffset)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 }
 
@@ -331,7 +331,7 @@ fun TestNegativePrimitiveDecodingAndMaterials(t: ^testing.Test) {
 		t,
 		"index out of vertex range",
 		Load(T_StringToBytes(T_GltfDataUriDoc(badIdxBuf, tailBase)), lim),
-		.OutOfBounds
+		.OutOfBounds,
 	)
 
 	let u8IdxTail = #""meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5121,"count":3,"type":"SCALAR"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":3}]"#
@@ -343,7 +343,7 @@ fun TestNegativePrimitiveDecodingAndMaterials(t: ^testing.Test) {
 		t,
 		"u8 index out of vertex range",
 		Load(T_StringToBytes(T_GltfDataUriDoc(u8IdxBuf, u8IdxTail)), lim),
-		.OutOfBounds
+		.OutOfBounds,
 	)
 
 	let idxFloatTail = #""meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":0,"componentType":5126,"count":3,"type":"SCALAR"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}]"#
@@ -351,7 +351,7 @@ fun TestNegativePrimitiveDecodingAndMaterials(t: ^testing.Test) {
 		t,
 		"float index accessor unsupported",
 		Load(T_StringToBytes(T_GltfDataUriDoc(T_TriangleBuffer(), idxFloatTail)), lim),
-		.Unsupported
+		.Unsupported,
 	)
 
 	let modeTail = #""meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":7}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}]"#
@@ -359,7 +359,7 @@ fun TestNegativePrimitiveDecodingAndMaterials(t: ^testing.Test) {
 		t,
 		"unsupported primitive mode",
 		Load(T_StringToBytes(T_GltfDataUriDoc(T_TriangleBuffer(), modeTail)), lim),
-		.Unsupported
+		.Unsupported,
 	)
 
 	let noPosTail = #""meshes":[{"primitives":[{"attributes":{"NORMAL":0}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}]"#
@@ -367,7 +367,7 @@ fun TestNegativePrimitiveDecodingAndMaterials(t: ^testing.Test) {
 		t,
 		"missing POSITION attribute",
 		Load(T_StringToBytes(T_GltfDataUriDoc(T_TriangleBuffer(), noPosTail)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 
 	let badPosTail = #""meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5123,"count":3,"type":"VEC2"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":12}]"#
@@ -375,7 +375,7 @@ fun TestNegativePrimitiveDecodingAndMaterials(t: ^testing.Test) {
 		t,
 		"POSITION wrong accessor type",
 		Load(T_StringToBytes(T_GltfDataUriDoc(T_TriangleBuffer(), badPosTail)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 
 	let mismatchTail = #""meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":0,"byteLength":24}]"#
@@ -383,7 +383,7 @@ fun TestNegativePrimitiveDecodingAndMaterials(t: ^testing.Test) {
 		t,
 		"attribute count mismatch",
 		Load(T_StringToBytes(T_GltfDataUriDoc(T_TriangleBuffer(), mismatchTail)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 
 	let matOobTail = #""meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":1}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}]"#
@@ -391,18 +391,17 @@ fun TestNegativePrimitiveDecodingAndMaterials(t: ^testing.Test) {
 		t,
 		"material index out of range",
 		Load(T_StringToBytes(T_GltfDataUriDoc(T_TriangleBuffer(), matOobTail)), lim),
-		.OutOfBounds
+		.OutOfBounds,
 	)
 
-	let texOobTail = #""materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]"#
 	T_ExpectLoadErr(
 		t,
 		"material texture index out of range",
 		Load(
 			T_StringToBytes(#"{"asset":{"version":"2.0"},"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]}"#),
-			lim
+			lim,
 		),
-		.OutOfBounds
+		.OutOfBounds,
 	)
 
 	let texSourceOob = T_StringToBytes(#"{"asset":{"version":"2.0"},"textures":[{"source":0}]}"#)
@@ -421,7 +420,7 @@ fun TestNegativePrimitiveDecodingAndMaterials(t: ^testing.Test) {
 		t,
 		"non-finite float in accessor",
 		Load(T_StringToBytes(T_GltfDataUriDoc(nanBuf, nanTail)), lim),
-		.InvalidFormat
+		.InvalidFormat,
 	)
 }
 

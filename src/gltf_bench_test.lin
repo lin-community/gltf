@@ -117,7 +117,7 @@ fun TestGrid50000VerticesDecodeRegression(t: ^testing.Test) {
 			t.Assert(prim.positions[last] > 248.9 as F32 && prim.positions[last] < 249.1 as F32, "50k last vertex x")
 			t.Assert(
 				prim.positions[last + 1] > 198.9 as F32 && prim.positions[last + 1] < 199.1 as F32,
-				"50k last vertex y"
+				"50k last vertex y",
 			)
 		}
 		.Err(e) => t.Fail("50k grid load failed: " + e.ToString())
@@ -128,12 +128,12 @@ fun TestGrid50000VerticesDecodeRegression(t: ^testing.Test) {
 fun BenchLoadGrid50000(b: ^testing.Bench) {
 	let glb = B_BuildGrid50000Glb()
 	b.SetBytes(glb.Len())
-	b.Iter(() => {
+	b.Iter { =>
 		match Load(glb, Limits.Default()) {
 			.Ok(asset) => b.Keep(asset)
 			.Err(e) => panic ("50k grid load failed: " + e.ToString())
 		}
-	})
+	}
 }
 
 fun B_BuildFloatBuffer150k(offset: I64) -> List[U8] {
@@ -167,13 +167,13 @@ fun BenchDecodeFloatAligned150k(b: ^testing.Bench) {
 		stride: 4
 	}
 	b.SetBytes(150000 * 4)
-	b.Iter(() => {
+	b.Iter { =>
 		var budget = Budget.New(Limits.Default())
 		match DecodeAccessorFloat(layout, buffers, "bench", var budget) {
 			.Ok(vals) => b.Keep(vals)
 			.Err(e) => panic ("aligned decode failed: " + e.ToString())
 		}
-	})
+	}
 }
 
 @Bench
@@ -191,13 +191,13 @@ fun BenchDecodeFloatUnaligned150k(b: ^testing.Bench) {
 		stride: 4
 	}
 	b.SetBytes(150000 * 4)
-	b.Iter(() => {
+	b.Iter { =>
 		var budget = Budget.New(Limits.Default())
 		match DecodeAccessorFloat(layout, buffers, "bench", var budget) {
 			.Ok(vals) => b.Keep(vals)
 			.Err(e) => panic ("unaligned decode failed: " + e.ToString())
 		}
-	})
+	}
 }
 
 struct B_SkinBenchState {
@@ -221,7 +221,7 @@ fun BenchSampleSkinMatrices64JointsLinear(b: ^testing.Bench) {
 		.Err(e) => panic ("64-joint linear load failed: " + e.ToString())
 	}
 	let state = box B_SkinBenchState{ step: 0; out: List[F32].WithCapacity(64 * 16) }
-	b.Iter(() => { b.Keep(B_SampleBenchIter(asset, state)) })
+	b.Iter { => b.Keep(B_SampleBenchIter(asset, state)) }
 }
 
 @Bench
@@ -231,5 +231,5 @@ fun BenchSampleSkinMatrices64JointsCubic(b: ^testing.Bench) {
 		.Err(e) => panic ("64-joint cubic load failed: " + e.ToString())
 	}
 	let state = box B_SkinBenchState{ step: 0; out: List[F32].WithCapacity(64 * 16) }
-	b.Iter(() => { b.Keep(B_SampleBenchIter(asset, state)) })
+	b.Iter { => b.Keep(B_SampleBenchIter(asset, state)) }
 }
