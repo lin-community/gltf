@@ -467,8 +467,8 @@ fun TestNegativeNodesScenesImagesAndResources(t: ^testing.Test) {
 
 @Test
 fun TestVersionAndMalformedGlbAndZeroCountAccessorOob(t: ^testing.Test) {
-	t.Equal(VERSION, "0.2.2")
-	t.Equal(Version(), "0.2.2")
+	t.Equal(VERSION, "0.2.3")
+	t.Equal(Version(), "0.2.3")
 
 	let lim = Limits.Default()
 

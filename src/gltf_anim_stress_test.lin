@@ -1,5 +1,6 @@
 @file:When(BuildTarget.IS_TEST)
 
+import core.math
 import core.mem
 import std.testing
 
@@ -106,6 +107,108 @@ fun TestDifferentialDecodeFloatAlignedVsUnaligned(t: ^testing.Test) {
 	}
 }
 
+@Test
+fun TestSimdFloatUnalignedNonFiniteIndicesAndFastTrigParity(t: ^testing.Test) {
+	// 1. Verify SIMD DecodeFloatAlignedPtr / DecodeFloatUnalignedPtr reject Inf/NaN at every lane position 0..17
+	// and preserve exact -0.0 / subnormal bit patterns on valid payloads.
+	let badPatterns: Slice[U32] = [0x7F800000u32, 0xFF800000u32, 0x7FC00000u32, 0x7F800001u32]
+	let offsets: Slice[I64] = [0, 1, 2, 3]
+	var oi: I64 = 0
+	for oi < offsets.Len() {
+		let off = offsets[oi]
+		var pos: I64 = 0
+		for pos < 18 {
+			let n: I64 = 18
+			let buf = List[U8].WithCapacity(off + n * 4)
+			var z: I64 = 0
+			for z < off {
+				buf.Push(0x5Au8)
+				z += 1
+			}
+			let badBits = badPatterns[pos % badPatterns.Len()]
+			var k: I64 = 0
+			for k < n {
+				let bits = if k == pos {
+					badBits
+				} else if k == 0 {
+					0x80000000u32
+				} else if k == 1 {
+					0x00000001u32
+				} else {
+					0x3F800000u32
+				}
+				buf.Push((bits & 0xFFu32) as U8)
+				buf.Push(((bits >> 8u32) & 0xFFu32) as U8)
+				buf.Push(((bits >> 16u32) & 0xFFu32) as U8)
+				buf.Push(((bits >> 24u32) & 0xFFu32) as U8)
+				k += 1
+			}
+			let bds: List[BufferData] = [BufferData{ bytes: buf; length: buf.Len() }]
+			let layout = AccessorLayout{
+				componentType: COMPONENT_FLOAT
+				componentSize: 4
+				components: 1
+				normalized: false
+				count: n
+				bufferIndex: 0
+				offset: off
+				stride: 4
+			}
+			var budget = Budget.New(Limits.Default())
+			match DecodeAccessorFloat(layout, bds, "nonfinite", var budget) {
+				.Ok(_) => t.Fail("expected non-finite rejection at off=" + off.ToString() + " pos=" + pos.ToString())
+				.Err(e) => t.Equal(GltfErrorKindName(e.kind), "InvalidFormat")
+			}
+			pos += 1
+		}
+		oi += 1
+	}
+
+	// 2. Verify branchless DecodeIndicesU16TightPtr rejects OOB indices at every position and accepts valid ones.
+	var badPos: I64 = 0
+	for badPos < 10 {
+		let cnt: I64 = 10
+		let buf = List[U8].WithCapacity(cnt * 2)
+		var k: I64 = 0
+		for k < cnt {
+			let v: U16 = if k == badPos { 50u16 } else { (k % 50) as U16 }
+			buf.Push((v & 0xFFu16) as U8)
+			buf.Push(((v >> 8u16) & 0xFFu16) as U8)
+			k += 1
+		}
+		let bds: List[BufferData] = [BufferData{ bytes: buf; length: buf.Len() }]
+		let layout = AccessorLayout{
+			componentType: COMPONENT_UNSIGNED_SHORT
+			componentSize: 2
+			components: 1
+			normalized: false
+			count: cnt
+			bufferIndex: 0
+			offset: 0
+			stride: 2
+		}
+		var budget = Budget.New(Limits.Default())
+		match DecodeAccessorIndices(layout, bds, 50, var budget) {
+			.Ok(_) => t.Fail("expected OOB index rejection at pos=" + badPos.ToString())
+			.Err(e) => t.Equal(GltfErrorKindName(e.kind), "OutOfBounds")
+		}
+		badPos += 1
+	}
+
+	// 3. Verify FastAcosUnit and FastSinHalfPi precision across [0, 1] and [0, pi/2].
+	var si: I64 = 0
+	for si <= 100 {
+		let x = si as F64 * 0.01
+		let acErr = FastAcosUnit(x) - math.Acos(x)
+		t.Assert(acErr > -1e-9 && acErr < 1e-9, "FastAcosUnit precision")
+		let th = si as F64 * (1.5707963267948966 / 100.0)
+		let snErr = FastSinHalfPi(th) - math.Sin(th)
+		t.Assert(snErr > -1e-11 && snErr < 1e-11, "FastSinHalfPi precision")
+		si += 1
+	}
+}
+
+@When(BuildTarget.HAS_THREADS)
 @Test
 fun TestStressSkin64Joints1000FramesAndRace(t: ^testing.Test) {
 	let glbLin = A_BuildSkinAnim64Glb(false)

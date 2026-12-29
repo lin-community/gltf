@@ -12,7 +12,7 @@ Pure-Lin, zero-dependency glTF 2.0 / GLB loader for the [Lin](https://github.com
 
 ### Positioning
 
-`gltf 0.2.0` is the asset-loader layer for Lin 3D engines, software rasterizers, and GPU renderers. It is pure Lin (no `std.ffi`, `core.ffi`, `@Extern`, or `@Link`), has zero package dependencies, compiles on all Lin targets, and returns a deterministic, GPU-agnostic data model.
+`gltf 0.2.3` is the asset-loader layer for Lin 3D engines, software rasterizers, and GPU renderers. It is pure Lin (no `std.ffi`, `core.ffi`, `@Extern`, or `@Link`), has zero package dependencies, compiles on all Lin targets, and returns a deterministic, GPU-agnostic data model.
 
 ### Features
 
@@ -34,7 +34,7 @@ Add the package to `lin.toml`:
 
 ```toml
 [dependencies]
-"lin-community/gltf" = ">=0.2.1"
+"lin-community/gltf" = ">=0.2.3"
 ```
 
 Then fetch and build:
@@ -104,7 +104,7 @@ fun LoadWithExternalResources(modelBytes: List[U8]) -> Unit {
 - `LoadGltf(data: List[U8], limits: Limits) -> GltfAsset ! GltfError`
 - `LoadGltfWithLoader(data: List[U8], loader: (String) -> ?List[U8], limits: Limits) -> GltfAsset ! GltfError`
 - `SampleSkinMatrices(asset: GltfAsset, skinIndex: I64, animIndex: I64, timeSec: F64, var outMatrices: List[F32]) -> Unit ! GltfError` (`animIndex < 0` evaluates bind pose)
-- `Version() -> String` — returns `"0.2.0"`.
+- `Version() -> String` — returns `"0.2.3"`.
 
 #### Output model
 
@@ -126,19 +126,20 @@ fun LoadWithExternalResources(modelBytes: List[U8]) -> Unit {
 
 ### Performance Baselines
 
-Measured on `lin 0.21.3` (`aarch64-macos`), idle single-queue serial `lin bench . --samples 5 --time 200ms`:
+Measured on Apple Silicon (`aarch64-macos`, `Lin 0.22.0-rc.1`, `lin bench --opt speed --samples 5 --time 300ms .`):
 
-| Benchmark | Before Median | After Median | Delta | Throughput | B/op | allocs/op |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchLoadGrid50000` | 2.0 ms | **1.5 ms** | -25.0% (1.33x) | 740.3 MB/s (vs 565.0) | 2.9 MB -> 2.9 MB | 170 -> 176 |
-| `BenchDecodeFloatAligned150k` | - | **209.1 us** | 1.89x vs unaligned | 2.67 GB/s | 586.0 KB | 2 |
-| `BenchDecodeFloatUnaligned150k` | - | 395.6 us | new baseline | 1.41 GB/s | 586.0 KB | 2 |
-| `BenchSampleSkinMatrices64JointsLinear` | - | **60.0 us** | new baseline | - | 99 B | 2 |
-| `BenchSampleSkinMatrices64JointsCubic` | - | **42.3 us** | new baseline | - | 99 B | 2 |
+| Benchmark | `0.2.2` | `0.2.3` | Speedup | Throughput | Alloc (`0.2.3`) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `BenchDecodeFloatAligned150k` | 153.2 us | **34.3 us** | **4.47×** | **16.30 GB/s** | 586.0 KB / 2a |
+| `BenchDecodeFloatUnaligned150k` | 159.2 us | **37.7 us** | **4.22×** | **14.83 GB/s** | 586.0 KB / 2a |
+| `BenchSampleSkinMatrices64JointsLinear` | 31.3 us | **23.6 us** | **1.33×** | - | **0 B / 0a** |
+| `BenchSampleSkinMatrices64JointsCubic` | 22.4 us | **17.5 us** | **1.28×** | - | **0 B / 0a** |
+| `BenchLoadGrid50000` | 453.9 us | **401.1 us** | **1.13×** | **2.77 GB/s** | **1.7 MB** / 159a |
 
 Notes:
-- `BenchSampleSkinMatrices64Joints*` reuses `outMatrices` with zero output-list reallocation and uses stack scratch arrays for skeletons up to 128 nodes (measured `99 B / 2 allocs/op`).
-- `BenchDecodeFloatAligned150k` uses the 4x unrolled aligned little-endian `U32` load + `IsFiniteBitsF32` bitmask path while preserving full `Budget` and `NaN`/`Inf` validation.
+- `BenchSampleSkinMatrices64Joints*` achieves **0 B / 0 allocs/op** in steady state using SIMD `F32x4` FMA 4×4 matrix multiplication, fast range-exact `FastAcosUnit`/`FastSinHalfPi` Slerp, `ComposeTrsMat4Into`, and uninitialized stack scratch arrays up to 128 nodes.
+- `BenchDecodeFloatAligned150k` and `BenchDecodeFloatUnaligned150k` use SIMD `F32x4` / `U8x16` + IEEE-754 `v - v` branchless finiteness checks (`16.30 GB/s` aligned, `14.83 GB/s` unaligned), while preserving full `Budget`, exact bit patterns (`-0.0`/subnormals), and `NaN`/`Inf` rejection.
+- `BenchLoadGrid50000` zero-copy slices the GLB BIN chunk (`2.9 MB -> 1.7 MB` heap) and uses branchless U16/U32 index bounds validation.
 
 ### Known Limitations
 

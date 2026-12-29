@@ -2,6 +2,7 @@
 //! `F32` vertex attributes and `U32` indices.
 
 import core.mem
+import core.simd
 
 const I64_MAX_SAFE: I64 = 9223372036854775807
 
@@ -46,26 +47,33 @@ fun IsFiniteBitsF32(bits: U32) -> Bool {
 }
 
 // SAFETY: caller guarantees `src` is 4-byte aligned, holds at least `total * 4` valid bytes, and `dst` holds at least `total` `F32` elements.
+@NoGC
 unsafe fun DecodeFloatAlignedPtr(src: *U8, dst: *F32, total: I64) -> Bool {
+	// Explicit SIMD copy + IEEE-754 finiteness check: for every finite F32 x, x - x == +0.0,
+	// whereas (+Inf/-Inf/NaN) - itself == NaN, which sticks in chk0/chk1 until the single final check.
+	var chk0 = simd.F32x4.Zero()
+	var chk1 = simd.F32x4.Zero()
+	// SAFETY: caller guarantees `src` is 4-byte aligned with `total*4` bytes and `dst` holds `total` F32s.
 	unsafe {
+		let fp = src as *F32
 		var i: I64 = 0
+		for i + 8 <= total {
+			let v0 = simd.F32x4.Load(fp + i)
+			let v1 = simd.F32x4.Load(fp + i + 4)
+			v0.Store(dst + i)
+			v1.Store(dst + i + 4)
+			chk0 = chk0.Add(v0.Sub(v0))
+			chk1 = chk1.Add(v1.Sub(v1))
+			i += 8
+		}
 		for i + 4 <= total {
-			let p = src + i * 4
-			let b0 = *(p as *U32)
-			let b1 = *((p + 4) as *U32)
-			let b2 = *((p + 8) as *U32)
-			let b3 = *((p + 12) as *U32)
-			if !IsFiniteBitsF32(b0) || !IsFiniteBitsF32(b1) || !IsFiniteBitsF32(b2) || !IsFiniteBitsF32(b3) {
-				return false
-			}
-			dst[i] = mem.BitCast[F32, U32](b0)
-			dst[i + 1] = mem.BitCast[F32, U32](b1)
-			dst[i + 2] = mem.BitCast[F32, U32](b2)
-			dst[i + 3] = mem.BitCast[F32, U32](b3)
+			let v0 = simd.F32x4.Load(fp + i)
+			v0.Store(dst + i)
+			chk0 = chk0.Add(v0.Sub(v0))
 			i += 4
 		}
 		for i < total {
-			let bits = *((src + i * 4) as *U32)
+			let bits = *((src + (i << 2)) as *U32)
 			if !IsFiniteBitsF32(bits) {
 				return false
 			}
@@ -73,38 +81,153 @@ unsafe fun DecodeFloatAlignedPtr(src: *U8, dst: *F32, total: I64) -> Bool {
 			i += 1
 		}
 	}
-	true
+	let s = chk0.Add(chk1).Sum()
+	s == 0.0 as F32
 }
 
 // SAFETY: caller guarantees `src` holds at least `total * 4` valid bytes and `dst` holds at least `total` `F32` elements.
+@NoGC
 unsafe fun DecodeFloatUnalignedPtr(src: *U8, dst: *F32, total: I64) -> Bool {
+	// Byte-aligned 16-byte SIMD copy into aligned `dst` followed by IEEE-754 `v - v` finiteness check.
+	// Store-to-load forwarding keeps `v0`/`v1` in NEON/XMM registers with zero unaligned typed pointer UB.
+	var chk0 = simd.F32x4.Zero()
+	var chk1 = simd.F32x4.Zero()
+	// SAFETY: caller guarantees `src` holds `total*4` bytes and `dst` holds `total` aligned F32s.
 	unsafe {
 		var i: I64 = 0
+		for i + 8 <= total {
+			let byteOff = i << 2
+			let r0 = simd.U8x16.Load(src + byteOff)
+			let r1 = simd.U8x16.Load(src + byteOff + 16)
+			r0.Store((dst + i) as *U8)
+			r1.Store((dst + i + 4) as *U8)
+			let v0 = simd.F32x4.Load(dst + i)
+			let v1 = simd.F32x4.Load(dst + i + 4)
+			chk0 = chk0.Add(v0.Sub(v0))
+			chk1 = chk1.Add(v1.Sub(v1))
+			i += 8
+		}
 		for i + 4 <= total {
-			let p = src + i * 4
-			let b0 = mem.ReadUnaligned[U32](p as *U32)
-			let b1 = mem.ReadUnaligned[U32]((p + 4) as *U32)
-			let b2 = mem.ReadUnaligned[U32]((p + 8) as *U32)
-			let b3 = mem.ReadUnaligned[U32]((p + 12) as *U32)
-			if !IsFiniteBitsF32(b0) || !IsFiniteBitsF32(b1) || !IsFiniteBitsF32(b2) || !IsFiniteBitsF32(b3) {
-				return false
-			}
-			dst[i] = mem.BitCast[F32, U32](b0)
-			dst[i + 1] = mem.BitCast[F32, U32](b1)
-			dst[i + 2] = mem.BitCast[F32, U32](b2)
-			dst[i + 3] = mem.BitCast[F32, U32](b3)
+			let r0 = simd.U8x16.Load(src + (i << 2))
+			r0.Store((dst + i) as *U8)
+			let v0 = simd.F32x4.Load(dst + i)
+			chk0 = chk0.Add(v0.Sub(v0))
 			i += 4
 		}
 		for i < total {
-			let bits = mem.ReadUnaligned[U32]((src + i * 4) as *U32)
-			if !IsFiniteBitsF32(bits) {
+			let b = mem.ReadUnaligned[U32]((src + (i << 2)) as *U32)
+			if !IsFiniteBitsF32(b) {
 				return false
 			}
-			dst[i] = mem.BitCast[F32, U32](bits)
+			dst[i] = mem.BitCast[F32, U32](b)
 			i += 1
 		}
 	}
-	true
+	let s = chk0.Add(chk1).Sum()
+	s == 0.0 as F32
+}
+
+// SAFETY: caller guarantees `src` is 2-byte aligned with `cnt * 2` valid bytes and `dst` holds `cnt` `U32`s.
+// Returns `-1` if all indices are `< vc`, otherwise returns the first out-of-range index value.
+@NoGC
+unsafe fun DecodeIndicesU16TightPtr(src: *U8, dst: *U32, cnt: I64, vc: U32) -> I64 {
+	if cnt <= 0 {
+		return -1
+	}
+	// SAFETY: caller guarantees `src` is 2-byte aligned with `cnt*2` bytes and `dst` holds `cnt` U32s.
+	unsafe {
+		let sp = src as *U16
+		if vc == 0u32 {
+			return *sp as I64
+		}
+		if vc >= 65536u32 {
+			var i: I64 = 0
+			for i < cnt {
+				*(dst + i) = *(sp + i) as U32
+				i += 1
+			}
+			return -1
+		}
+		// Branchless bounds check: for U16 v and limit = vc - 1 (< 65535),
+		// `(limit - v)` has bit 31 set iff `v > limit` (i.e. `v >= vc`).
+		let limit = vc - 1u32
+		var badAcc: U32 = 0u32
+		var i: I64 = 0
+		for i < cnt {
+			let v = *(sp + i) as U32
+			*(dst + i) = v
+			badAcc = badAcc | limit - v
+			i += 1
+		}
+		if (badAcc & 0x80000000u32) != 0u32 {
+			var k: I64 = 0
+			for k < cnt {
+				let v = *(dst + k)
+				if v >= vc {
+					return v as I64
+				}
+				k += 1
+			}
+		}
+	}
+	-1
+}
+
+// SAFETY: caller guarantees `src` holds `cnt * 2` valid bytes and `dst` holds `cnt` `U32`s.
+@NoGC
+unsafe fun DecodeIndicesU16UnalignedTightPtr(src: *U8, dst: *U32, cnt: I64, vc: U32) -> I64 {
+	var maxV: U32 = 0u32
+	unsafe {
+		var i: I64 = 0
+		for i < cnt {
+			let v = mem.ReadUnaligned[U16]((src + (i << 1)) as *U16) as U32
+			*(dst + i) = v
+			if v > maxV {
+				maxV = v
+			}
+			i += 1
+		}
+		if maxV >= vc {
+			var k: I64 = 0
+			for k < cnt {
+				let v = *(dst + k)
+				if v >= vc {
+					return v as I64
+				}
+				k += 1
+			}
+		}
+	}
+	-1
+}
+
+// SAFETY: caller guarantees `src` is 4-byte aligned with `cnt * 4` valid bytes and `dst` holds `cnt` `U32`s.
+@NoGC
+unsafe fun DecodeIndicesU32TightPtr(src: *U8, dst: *U32, cnt: I64, vertexCount: I64) -> I64 {
+	var maxV: U32 = 0u32
+	unsafe {
+		let sp = src as *U32
+		var i: I64 = 0
+		for i < cnt {
+			let v = *(sp + i)
+			*(dst + i) = v
+			if v > maxV {
+				maxV = v
+			}
+			i += 1
+		}
+		if maxV as I64 >= vertexCount {
+			var k: I64 = 0
+			for k < cnt {
+				let v = *(dst + k)
+				if v as I64 >= vertexCount {
+					return v as I64
+				}
+				k += 1
+			}
+		}
+	}
+	-1
 }
 
 @NoGC
@@ -356,7 +479,12 @@ fun DecodeAccessorFloat(
 	if layout.bufferIndex >= buffers.Len() {
 		return .Err(AccessorErr(.OutOfBounds, ctx + ": buffer index out of range"))
 	}
-	let data = buffers[layout.bufferIndex].bytes
+	let bufData = buffers[layout.bufferIndex]
+	let data = bufData.bytes
+	let absOffset = match SafeAddNonNeg(bufData.baseOffset, layout.offset) {
+		.Some(n) => n
+		.None => return .Err(AccessorErr(.OutOfBounds, ctx + ": accessor offset overflows"))
+	}
 	let componentSize = layout.componentSize
 	let elementSize = match SafeMulNonNeg(componentSize, layout.components) {
 		.Some(n) => n
@@ -366,7 +494,7 @@ fun DecodeAccessorFloat(
 		.Some(n) => n
 		.None => return .Err(AccessorErr(.OutOfBounds, ctx + ": accessor span overflows"))
 	}
-	let lastStart = match SafeAddNonNeg(layout.offset, span) {
+	let lastStart = match SafeAddNonNeg(absOffset, span) {
 		.Some(n) => n
 		.None => return .Err(AccessorErr(.OutOfBounds, ctx + ": accessor end offset overflows"))
 	}
@@ -388,14 +516,16 @@ fun DecodeAccessorFloat(
 			let op = out.AsPtr()
 			if layout.componentType == COMPONENT_FLOAT {
 				if layout.stride == components * 4 {
-					let base = layout.offset
+					let base = absOffset
 					if IsLittleEndianTarget() {
 						let basePtr = dp + base
 						if ((basePtr as USize) & (3 as USize)) == 0 as USize {
+							// SAFETY: basePtr is 4-byte aligned, covers total*4 bytes, and op covers total F32s.
 							if !(unsafe DecodeFloatAlignedPtr(basePtr, op, total)) {
 								return .Err(AccessorErr(.InvalidFormat, ctx + ": accessor contains non-finite F32 value"))
 							}
 						} else {
+							// SAFETY: basePtr covers total*4 bytes and op covers total F32s.
 							if !(unsafe DecodeFloatUnalignedPtr(basePtr, op, total)) {
 								return .Err(AccessorErr(.InvalidFormat, ctx + ": accessor contains non-finite F32 value"))
 							}
@@ -414,7 +544,7 @@ fun DecodeAccessorFloat(
 						}
 					}
 				} else {
-					var off = layout.offset
+					var off = absOffset
 					var e: I64 = 0
 					var oi: I64 = 0
 					for e < layout.count {
@@ -435,7 +565,7 @@ fun DecodeAccessorFloat(
 					}
 				}
 			} else if layout.componentType == COMPONENT_UNSIGNED_BYTE {
-				var off = layout.offset
+				var off = absOffset
 				var e: I64 = 0
 				var oi: I64 = 0
 				for e < layout.count {
@@ -455,7 +585,7 @@ fun DecodeAccessorFloat(
 					e += 1
 				}
 			} else if layout.componentType == COMPONENT_UNSIGNED_SHORT {
-				var off = layout.offset
+				var off = absOffset
 				var e: I64 = 0
 				var oi: I64 = 0
 				for e < layout.count {
@@ -476,7 +606,7 @@ fun DecodeAccessorFloat(
 					e += 1
 				}
 			} else {
-				var off = layout.offset
+				var off = absOffset
 				var e: I64 = 0
 				var oi: I64 = 0
 				for e < layout.count {
@@ -553,13 +683,18 @@ fun DecodeAccessorIndices(
 	if layout.bufferIndex >= buffers.Len() {
 		return .Err(AccessorErr(.OutOfBounds, "indices: buffer index out of range"))
 	}
-	let data = buffers[layout.bufferIndex].bytes
+	let bufData = buffers[layout.bufferIndex]
+	let data = bufData.bytes
+	let absOffset = match SafeAddNonNeg(bufData.baseOffset, layout.offset) {
+		.Some(n) => n
+		.None => return .Err(AccessorErr(.OutOfBounds, "indices: accessor offset overflows"))
+	}
 	let componentSize = layout.componentSize
 	let span = match SafeMulNonNeg(layout.count - 1, layout.stride) {
 		.Some(n) => n
 		.None => return .Err(AccessorErr(.OutOfBounds, "indices: accessor span overflows"))
 	}
-	let lastStart = match SafeAddNonNeg(layout.offset, span) {
+	let lastStart = match SafeAddNonNeg(absOffset, span) {
 		.Some(n) => n
 		.None => return .Err(AccessorErr(.OutOfBounds, "indices: component read out of bounds"))
 	}
@@ -574,15 +709,23 @@ fun DecodeAccessorIndices(
 	unsafe out.SetLen(layout.count)
 	var bad = false
 	var badIndex: I64 = -1
+	let cnt = layout.count
+	let vcU32: U32 = if vertexCount > 0xFFFFFFFF {
+		0xFFFFFFFFu32
+	} else if vertexCount < 0 {
+		0u32
+	} else {
+		vertexCount as U32
+	}
 	fixed (data, out) {
 		// SAFETY: data and out are pinned by fixed(data, out); lastEnd <= data.Len() was checked above with overflow-safe arithmetic, so all dp[...] reads and op[0..layout.count) writes are in bounds.
 		unsafe {
 			let dp = data.AsPtr()
 			let op = out.AsPtr()
-			var off = layout.offset
+			var off = absOffset
 			if layout.componentType == COMPONENT_UNSIGNED_BYTE {
 				var e: I64 = 0
-				for e < layout.count {
+				for e < cnt {
 					let val = dp[off] as U32
 					if val as I64 >= vertexCount {
 						bad = true
@@ -594,23 +737,20 @@ fun DecodeAccessorIndices(
 					e += 1
 				}
 			} else if layout.componentType == COMPONENT_UNSIGNED_SHORT {
-				if IsLittleEndianTarget() {
-					var e: I64 = 0
-					for e < layout.count {
-						let val = mem.ReadUnaligned[U16]((dp + off) as *U16) as U32
-						if val as I64 >= vertexCount {
-							bad = true
-							badIndex = val as I64
-							break
-						}
-						op[e] = val
-						off += layout.stride
-						e += 1
+				if IsLittleEndianTarget() && layout.stride == 2 {
+					let res = if (((dp + off) as USize) & (1 as USize)) == 0 as USize {
+						DecodeIndicesU16TightPtr(dp + off, op, cnt, vcU32)
+					} else {
+						DecodeIndicesU16UnalignedTightPtr(dp + off, op, cnt, vcU32)
+					}
+					if res >= 0 {
+						bad = true
+						badIndex = res
 					}
 				} else {
 					var e: I64 = 0
-					for e < layout.count {
-						let val = (dp[off] as U32) | ((dp[off + 1] as U32) << 8)
+					for e < cnt {
+						let val = (dp[off] as U32) | ((dp[off + 1] as U32) << 8u32)
 						if val as I64 >= vertexCount {
 							bad = true
 							badIndex = val as I64
@@ -622,24 +762,18 @@ fun DecodeAccessorIndices(
 					}
 				}
 			} else {
-				if IsLittleEndianTarget() {
-					var e: I64 = 0
-					for e < layout.count {
-						let val = mem.ReadUnaligned[U32]((dp + off) as *U32)
-						if val as I64 >= vertexCount {
-							bad = true
-							badIndex = val as I64
-							break
-						}
-						op[e] = val
-						off += layout.stride
-						e += 1
+				if IsLittleEndianTarget() && layout.stride == 4 &&
+						(((dp + off) as USize) & (3 as USize)) == 0 as USize {
+					let res = DecodeIndicesU32TightPtr(dp + off, op, cnt, vertexCount)
+					if res >= 0 {
+						bad = true
+						badIndex = res
 					}
 				} else {
 					var e: I64 = 0
-					for e < layout.count {
-						let val = (dp[off] as U32) | ((dp[off + 1] as U32) << 8) |
-							((dp[off + 2] as U32) << 16) | ((dp[off + 3] as U32) << 24)
+					for e < cnt {
+						let val = (dp[off] as U32) | ((dp[off + 1] as U32) << 8u32) |
+							((dp[off + 2] as U32) << 16u32) | ((dp[off + 3] as U32) << 24u32)
 						if val as I64 >= vertexCount {
 							bad = true
 							badIndex = val as I64

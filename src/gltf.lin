@@ -60,12 +60,16 @@ fun LoadInternal(
 		isGlb = HasGlbMagic(data)
 	}
 	var jsonBytes: List[U8] = []
-	var glbBin: ?List[U8] = .None
+	var hasGlbBin = false
+	var glbBinStart: I64 = 0
+	var glbBinLen: I64 = 0
 	if isGlb {
 		let container = try ParseGlb(data)
 		jsonBytes = container.json
 		if container.hasBin {
-			glbBin = .Some(container.bin)
+			hasGlbBin = true
+			glbBinStart = container.binStart
+			glbBinLen = container.binLen
 		}
 	} else {
 		jsonBytes = data
@@ -75,7 +79,17 @@ fun LoadInternal(
 		return .Err(GltfError.New(.Unsupported, "unsupported required extension: " + raw.requiredExtensions[0]))
 	}
 	var budget = Budget.New(limits)
-	let buffers = try ResolveBuffers(raw.buffers, isGlb, glbBin, loader, hasLoader, var budget)
+	let buffers = try ResolveBuffers(
+		raw.buffers,
+		isGlb,
+		data,
+		hasGlbBin,
+		glbBinStart,
+		glbBinLen,
+		loader,
+		hasLoader,
+		var budget,
+	)
 	try ValidateBufferViews(raw.bufferViews, buffers)
 	let images = try ResolveImages(raw.images, raw.bufferViews, buffers, loader, hasLoader, var budget)
 	let textures = try BuildTextures(raw.textures, images.Len(), raw.samplerCount)
@@ -114,18 +128,14 @@ fun LoadInternal(
 fun ResolveBuffers(
 	rawBuffers: List[RawBuffer],
 	isGlb: Bool,
-	glbBin: ?List[U8],
+	sourceData: List[U8],
+	hasBinChunk: Bool,
+	glbBinStart: I64,
+	glbBinLen: I64,
 	loader: (String) -> ?List[U8],
 	hasLoader: Bool,
 	var budget: Budget,
 ) -> List[BufferData] ! GltfError {
-	var hasBinChunk = false
-	match glbBin {
-		.Some(_) => {
-			hasBinChunk = true
-		}
-		.None => {}
-	}
 	if hasBinChunk {
 		if rawBuffers.Len() == 0 {
 			return .Err(GltfError.New(.InvalidFormat, "glb: BIN chunk present but buffers[0] is missing"))
@@ -148,28 +158,32 @@ fun ResolveBuffers(
 			return .Err(GltfError.New(.LimitExceeded, ctx + ": declared byteLength exceeds remaining maxBytes budget"))
 		}
 		var loaded: List[U8] = []
+		var loadedOffset: I64 = 0
+		var loadedLen: I64 = 0
 		match b.uri {
 			.Some(uri) => {
 				loaded = try ResolveUriResource(uri, loader, hasLoader, ctx, remaining)
+				loadedLen = loaded.Len()
 			}
 			.None => {
 				if isGlb && i == 0 {
-					match glbBin {
-						.Some(bytes) => {
-							loaded = bytes
-						}
-						.None => return .Err(GltfError.New(.InvalidFormat, "glb: buffers[0] has no uri and no BIN chunk is present"))
+					if hasBinChunk {
+						loaded = sourceData
+						loadedOffset = glbBinStart
+						loadedLen = glbBinLen
+					} else {
+						return .Err(GltfError.New(.InvalidFormat, "glb: buffers[0] has no uri and no BIN chunk is present"))
 					}
 				} else {
 					return .Err(GltfError.New(.InvalidFormat, ctx + " has no uri and is not backed by a GLB BIN chunk"))
 				}
 			}
 		}
-		try budget.ChargeResourceBytes(loaded.Len(), ctx)
-		if loaded.Len() < b.byteLength {
+		try budget.ChargeResourceBytes(loadedLen, ctx)
+		if loadedLen < b.byteLength {
 			return .Err(GltfError.New(.InvalidFormat, ctx + ": loaded data is shorter than declared byteLength"))
 		}
-		out.Push(BufferData{ bytes: loaded; length: b.byteLength })
+		out.Push(BufferData{ bytes: loaded; baseOffset: loadedOffset; length: b.byteLength })
 		i += 1
 	}
 	.Ok(out)
@@ -223,7 +237,8 @@ fun ResolveImages(
 				return .Err(GltfError.New(.OutOfBounds, ctx + ": buffer index out of range"))
 			}
 			try budget.ChargeResourceBytes(view.byteLength, ctx)
-			bytes = CopyBufferRange(buffers[view.buffer].bytes, view.byteOffset, view.byteLength)
+			let bufData = buffers[view.buffer]
+			bytes = CopyBufferRange(bufData.bytes, bufData.baseOffset + view.byteOffset, view.byteLength)
 		} else if let .Some(uri) = img.uri {
 			uriText = uri
 			let remaining = budget.RemainingResourceBytes()

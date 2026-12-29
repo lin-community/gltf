@@ -1,6 +1,9 @@
 //! Runtime `SampleSkinMatrices` evaluation with stack scratch fast path
 //! (zero steady-state heap allocations for skeletons up to 128 nodes).
 
+import core.mem
+
+const SKIN_STACK_SMALL_NODES: I64 = 64
 const SKIN_STACK_MAX_NODES: I64 = 128
 
 fun ValidateSkinSamplingInputs(asset: GltfAsset, skinIndex: I64, animIndex: I64, timeSec: F64) -> Unit ! GltfError {
@@ -171,20 +174,31 @@ fun ApplyAnimAndBuildWorlds(
 		if ch.sampler < 0 || ch.sampler >= anim.samplers.Len() {
 			return .Err(GltfError.New(.OutOfBounds, "SampleSkinMatrices: channel sampler index out of range"))
 		}
-		let node = asset.nodes[ch.targetNode]
-		if node.hasMatrix {
-			return .Err(GltfError.New(.InvalidFormat, "SampleSkinMatrices: cannot animate node defined by matrix"))
-		}
 		let base = ch.targetNode * 10
-		// SAFETY: caller sized touchedPtr to nc bytes and trsPtr to nc * 10 F32s, and ch.targetNode < nc.
+		var needInit = false
+		// SAFETY: caller sized touchedPtr to nc bytes and ch.targetNode < nc.
 		unsafe {
-			if touchedPtr[ch.targetNode] == 0 as U8 {
+			needInit = touchedPtr[ch.targetNode] == 0 as U8
+		}
+		if needInit {
+			let node = asset.nodes[ch.targetNode]
+			if node.hasMatrix {
+				return .Err(GltfError.New(.InvalidFormat, "SampleSkinMatrices: cannot animate node defined by matrix"))
+			}
+			// SAFETY: caller sized touchedPtr to nc bytes and trsPtr to nc * 10 F32s, and ch.targetNode < nc.
+			unsafe {
 				InitNodeRestTrs(node, trsPtr, base)
 				touchedPtr[ch.targetNode] = 1 as U8
 			}
 		}
 		let sampler = anim.samplers[ch.sampler]
-		if ch.targetPath == "translation" {
+		let pathLen = ch.targetPath.Len()
+		let p0 = if pathLen > 0 {
+			ch.targetPath.ByteAt(0)
+		} else {
+			0u8
+		}
+		if p0 == b't' && ch.targetPath == "translation" {
 			let v = EvalSamplerVec3(sampler, timeSec)
 			// SAFETY: base + 2 < nc * 10.
 			unsafe {
@@ -192,7 +206,7 @@ fun ApplyAnimAndBuildWorlds(
 				trsPtr[base + 1] = v[1]
 				trsPtr[base + 2] = v[2]
 			}
-		} else if ch.targetPath == "rotation" {
+		} else if p0 == b'r' && ch.targetPath == "rotation" {
 			let q = EvalSamplerQuat(sampler, timeSec)
 			// SAFETY: base + 6 < nc * 10.
 			unsafe {
@@ -201,7 +215,7 @@ fun ApplyAnimAndBuildWorlds(
 				trsPtr[base + 5] = q[2]
 				trsPtr[base + 6] = q[3]
 			}
-		} else if ch.targetPath == "scale" {
+		} else if p0 == b's' && ch.targetPath == "scale" {
 			let s = EvalSamplerVec3(sampler, timeSec)
 			// SAFETY: base + 9 < nc * 10.
 			unsafe {
@@ -209,13 +223,15 @@ fun ApplyAnimAndBuildWorlds(
 				trsPtr[base + 8] = s[1]
 				trsPtr[base + 9] = s[2]
 			}
-		} else if ch.targetPath == "weights" {
+		} else if p0 == b'w' && ch.targetPath == "weights" {
 			return .Err(GltfError.New(.Unsupported, "SampleSkinMatrices: morph target weights animation is not supported"))
 		} else {
 			return .Err(GltfError.New(.InvalidFormat, "SampleSkinMatrices: invalid channel targetPath"))
 		}
 		ci += 1
 	}
+	// SAFETY: localBuf is fully written by ComposeTrsMat4Into before Mat4MulPtrs reads it.
+	let localBuf: Array[F32, 16] = unsafe { mem.Uninit[Array[F32, 16]]() }
 	var oi: I64 = 0
 	for oi < nc {
 		let u = order[oi]
@@ -242,34 +258,41 @@ fun ApplyAnimAndBuildWorlds(
 		}
 		if isTouched {
 			let base = u * 10
-			// SAFETY: base + 9 < nc * 10.
-			let local = unsafe {
-				ComposeTrsMat4(
-					trsPtr[base],
-					trsPtr[base + 1],
-					trsPtr[base + 2],
-					trsPtr[base + 3],
-					trsPtr[base + 4],
-					trsPtr[base + 5],
-					trsPtr[base + 6],
-					trsPtr[base + 7],
-					trsPtr[base + 8],
-					trsPtr[base + 9],
-				)
-			}
 			if parent < 0 {
-				var k: I64 = 0
-				for k < 16 {
-					// SAFETY: wOff + k < nc * 16.
-					unsafe {
-						worldsPtr[wOff + k] = local[k]
-					}
-					k += 1
+				// SAFETY: base + 9 < nc * 10 and wOff + 16 <= nc * 16.
+				unsafe {
+					ComposeTrsMat4Into(
+						trsPtr[base],
+						trsPtr[base + 1],
+						trsPtr[base + 2],
+						trsPtr[base + 3],
+						trsPtr[base + 4],
+						trsPtr[base + 5],
+						trsPtr[base + 6],
+						trsPtr[base + 7],
+						trsPtr[base + 8],
+						trsPtr[base + 9],
+						worldsPtr + wOff,
+					)
 				}
 			} else {
-				// SAFETY: local is a live 16-element stack Array; parent < nc and u < nc so worldsPtr offsets are in bounds.
+				// SAFETY: base + 9 < nc * 10, localBuf is a live 16-F32 stack array, and parent/u < nc.
 				unsafe {
-					Mat4MulPtrs(worldsPtr + parent * 16, local.AsPtr(), worldsPtr + wOff)
+					let lp = localBuf.AsPtr()
+					ComposeTrsMat4Into(
+						trsPtr[base],
+						trsPtr[base + 1],
+						trsPtr[base + 2],
+						trsPtr[base + 3],
+						trsPtr[base + 4],
+						trsPtr[base + 5],
+						trsPtr[base + 6],
+						trsPtr[base + 7],
+						trsPtr[base + 8],
+						trsPtr[base + 9],
+						lp,
+					)
+					Mat4MulPtrs(worldsPtr + parent * 16, lp, worldsPtr + wOff)
 				}
 			}
 		} else {
@@ -337,18 +360,45 @@ pub fun SampleSkinMatrices(
 	let anim = asset.animations[animIndex]
 	let nc = asset.nodes.Len()
 	var order = asset.topoOrder
-	var fallbackParents: List[I64] = []
+	var fallbackParents = order
 	var hasFallbackParents = false
-	var fbOrder: List[I64] = []
 	if order.Len() != nc {
-		try ComputeFallbackTopoAndParents(asset.nodes, var fallbackParents, var fbOrder)
+		var fbParents: List[I64] = []
+		var fbOrder: List[I64] = []
+		try ComputeFallbackTopoAndParents(asset.nodes, var fbParents, var fbOrder)
 		order = fbOrder
+		fallbackParents = fbParents
 		hasFallbackParents = true
+	}
+	if nc <= SKIN_STACK_SMALL_NODES {
+		let touched: Array[U8, 64] = Array.Zero()
+		// SAFETY: trs slots are initialized via InitNodeRestTrs on first touch before read,
+		// and worlds slots are written in topological order before any child or joint reads them.
+		let trs: Array[F32, 640] = unsafe { mem.Uninit[Array[F32, 640]]() }
+		let worlds: Array[F32, 1024] = unsafe { mem.Uninit[Array[F32, 1024]]() }
+		// SAFETY: stack arrays live for the full synchronous duration of ApplyAnimAndBuildWorlds and cannot be relocated by GC.
+		unsafe {
+			return ApplyAnimAndBuildWorlds(
+				asset,
+				anim,
+				timeSec,
+				skin,
+				order,
+				hasFallbackParents,
+				fallbackParents,
+				touched.AsPtr(),
+				trs.AsPtr(),
+				worlds.AsPtr(),
+				var outMatrices,
+			)
+		}
 	}
 	if nc <= SKIN_STACK_MAX_NODES {
 		let touched: Array[U8, 128] = Array.Zero()
-		let trs: Array[F32, 1280] = Array.Zero()
-		let worlds: Array[F32, 2048] = Array.Zero()
+		// SAFETY: trs slots are initialized via InitNodeRestTrs on first touch before read,
+		// and worlds slots are written in topological order before any child or joint reads them.
+		let trs: Array[F32, 1280] = unsafe { mem.Uninit[Array[F32, 1280]]() }
+		let worlds: Array[F32, 2048] = unsafe { mem.Uninit[Array[F32, 2048]]() }
 		// SAFETY: stack arrays live for the full synchronous duration of ApplyAnimAndBuildWorlds and cannot be relocated by GC.
 		unsafe {
 			return ApplyAnimAndBuildWorlds(

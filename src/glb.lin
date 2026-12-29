@@ -10,11 +10,12 @@ const GLB_CHUNK_BIN: U32 = 0x004E4942 as U32
 const GLB_HEADER_SIZE: I64 = 12
 const GLB_CHUNK_HEADER_SIZE: I64 = 8
 
-/// Parsed GLB container payloads (JSON bytes and optional BIN chunk bytes).
+/// Parsed GLB container payloads (JSON bytes and zero-copy BIN chunk range inside source data).
 struct GlbContainer {
 	json: List[U8]
 	hasBin: Bool
-	bin: List[U8]
+	binStart: I64
+	binLen: I64
 }
 
 fun GlbParseErr(msg: String) -> GltfError {
@@ -63,7 +64,8 @@ fun ParseGlb(data: List[U8]) -> GlbContainer ! GltfError {
 	var seenJson = false
 	var seenBin = false
 	var jsonBytes: List[U8] = []
-	var binBytes: List[U8] = []
+	var binStart: I64 = 0
+	var binLen: I64 = 0
 	for pos < totalBytes {
 		let remaining = totalBytes - pos
 		if remaining < GLB_CHUNK_HEADER_SIZE {
@@ -98,7 +100,8 @@ fun ParseGlb(data: List[U8]) -> GlbContainer ! GltfError {
 			if seenBin {
 				return .Err(GlbParseErr("duplicate BIN chunk"))
 			}
-			binBytes = GlbCopyRange(data, payloadStart, chunkLen)
+			binStart = payloadStart
+			binLen = chunkLen
 			seenBin = true
 		} else {
 			// Unknown chunk types are ignored per the GLB specification.
@@ -108,5 +111,10 @@ fun ParseGlb(data: List[U8]) -> GlbContainer ! GltfError {
 	if !seenJson {
 		return .Err(GlbParseErr("missing JSON chunk"))
 	}
-	.Ok(GlbContainer{ json: jsonBytes; hasBin: seenBin; bin: binBytes })
+	.Ok(GlbContainer{
+		json: jsonBytes
+		hasBin: seenBin
+		binStart: binStart
+		binLen: binLen
+	})
 }

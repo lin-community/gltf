@@ -2,7 +2,37 @@
 //! quaternion Slerp, TRS matrix composition, and pointer-based 4x4 multiply.
 
 import core.math
+import core.simd
 
+@Inline
+@NoGC
+fun FastSinHalfPi(x: F64) -> F64 {
+	// Accurate to < 1e-12 on [0, pi/2] via odd-degree Horner expansion.
+	let x2 = x * x
+	x * (1.0 + x2 * (-0.16666666666666666 + x2 * (0.008333333333333333 + x2 * (-0.0001984126984126984 + x2 * (0.0000027557319223985893 + x2 * (-0.00000002505210838544172 + x2 * (0.00000000016059043836821613 + x2 * (-0.0000000000007647163731819816 + x2 * 0.0000000000000028114572543455206))))))))
+}
+
+@Inline
+@NoGC
+fun FastAsinHalf(u: F64) -> F64 {
+	// Accurate to < 1e-11 on [0, 0.5].
+	let u2 = u * u
+	u * (1.0 + u2 * (0.16666666666666666 + u2 * (0.075 + u2 * (0.044642857142857144 + u2 * (0.030381944444444444 + u2 * (0.02237215909090909 + u2 * (0.017352764423076924 + u2 * (0.01396484375 + u2 * (0.011551800896139706 + u2 * (0.009761609529194078 + u2 * (0.008390335809616815 + u2 * (0.007312525873500821 + u2 * (0.006447210311803224 + u2 * (0.005740037670480078 + u2 * 0.005153310544061545))))))))))))))
+}
+
+@Inline
+@NoGC
+fun FastAcosUnit(x: F64) -> F64 {
+	// For x in [0, 1]: uses exact half-angle reduction for x > 0.5 so FastAsinHalf always evaluates on [0, 0.5].
+	if x > 0.5 {
+		let s = math.Sqrt((1.0 - x) * 0.5)
+		2.0 * FastAsinHalf(s)
+	} else {
+		1.57079632679489661923 - FastAsinHalf(x)
+	}
+}
+
+@Inline
 @NoGC
 fun FindKeyframeSegment(inputs: List[F32], timeSec: F64) -> I64 {
 	let n = inputs.Len()
@@ -25,6 +55,7 @@ fun FindKeyframeSegment(inputs: List[F32], timeSec: F64) -> I64 {
 	lo
 }
 
+@Inline
 @NoGC
 fun NormalizeQuat4(q: Array[F32, 4]) -> Array[F32, 4] {
 	let x = q[0] as F64
@@ -68,13 +99,14 @@ fun SlerpQuat4(a: Array[F32, 4], b: Array[F32, 4], u: F64) -> Array[F32, 4] {
 	if dot > 1.0 {
 		dot = 1.0
 	}
-	let theta = math.Acos(dot)
-	let sinTheta = math.Sin(theta)
+	let theta = FastAcosUnit(dot)
+	let sinTheta = FastSinHalfPi(theta)
 	if !(sinTheta > 1e-12) {
 		return an
 	}
-	let w0 = math.Sin((1.0 - u) * theta) / sinTheta
-	let w1 = math.Sin(u * theta) / sinTheta
+	let invSin = 1.0 / sinTheta
+	let w0 = FastSinHalfPi((1.0 - u) * theta) * invSin
+	let w1 = FastSinHalfPi(u * theta) * invSin
 	NormalizeQuat4([
 		(ax * w0 + bx * w1) as F32, (ay * w0 + by * w1) as F32, (az * w0 + bz * w1) as F32,
 		(aw * w0 + bw * w1) as F32,
@@ -236,8 +268,9 @@ fun EvalSamplerQuat(sampler: GltfAnimSampler, timeSec: F64) -> Array[F32, 4] {
 	}
 }
 
+// SAFETY: caller guarantees dst addresses at least 16 writable F32 slots.
 @NoGC
-fun ComposeTrsMat4(
+unsafe fun ComposeTrsMat4Into(
 	tx: F32,
 	ty: F32,
 	tz: F32,
@@ -248,12 +281,24 @@ fun ComposeTrsMat4(
 	sx: F32,
 	sy: F32,
 	sz: F32,
-) -> Array[F32, 16] {
-	let q = NormalizeQuat4([rx, ry, rz, rw])
-	let nx = q[0] as F64
-	let ny = q[1] as F64
-	let nz = q[2] as F64
-	let nw = q[3] as F64
+	dst: *F32,
+) {
+	let qx = rx as F64
+	let qy = ry as F64
+	let qz = rz as F64
+	let qw = rw as F64
+	let len = math.Sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+	var nx = 0.0
+	var ny = 0.0
+	var nz = 0.0
+	var nw = 1.0
+	if len > 1e-12 {
+		let inv = 1.0 / len
+		nx = qx * inv
+		ny = qy * inv
+		nz = qz * inv
+		nw = qw * inv
+	}
 	let xx = nx * nx
 	let yy = ny * ny
 	let zz = nz * nz
@@ -266,43 +311,58 @@ fun ComposeTrsMat4(
 	let sxd = sx as F64
 	let syd = sy as F64
 	let szd = sz as F64
-	[
-		((1.0 - 2.0 * (yy + zz)) * sxd) as F32,
-		(2.0 * (xy + wz) * sxd) as F32,
-		(2.0 * (xz - wy) * sxd) as F32,
-		0.0 as F32,
-		(2.0 * (xy - wz) * syd) as F32,
-		((1.0 - 2.0 * (xx + zz)) * syd) as F32,
-		(2.0 * (yz + wx) * syd) as F32,
-		0.0 as F32,
-		(2.0 * (xz + wy) * szd) as F32,
-		(2.0 * (yz - wx) * szd) as F32,
-		((1.0 - 2.0 * (xx + yy)) * szd) as F32,
-		0.0 as F32,
-		tx,
-		ty,
-		tz,
-		1.0 as F32,
-	]
+	// SAFETY: caller guarantees dst addresses at least 16 writable F32 slots.
+	unsafe {
+		dst[0] = ((1.0 - 2.0 * (yy + zz)) * sxd) as F32
+		dst[1] = (2.0 * (xy + wz) * sxd) as F32
+		dst[2] = (2.0 * (xz - wy) * sxd) as F32
+		dst[3] = 0.0 as F32
+		dst[4] = (2.0 * (xy - wz) * syd) as F32
+		dst[5] = ((1.0 - 2.0 * (xx + zz)) * syd) as F32
+		dst[6] = (2.0 * (yz + wx) * syd) as F32
+		dst[7] = 0.0 as F32
+		dst[8] = (2.0 * (xz + wy) * szd) as F32
+		dst[9] = (2.0 * (yz - wx) * szd) as F32
+		dst[10] = ((1.0 - 2.0 * (xx + yy)) * szd) as F32
+		dst[11] = 0.0 as F32
+		dst[12] = tx
+		dst[13] = ty
+		dst[14] = tz
+		dst[15] = 1.0 as F32
+	}
 }
 
 @NoGC
 fun Mat4MulPtrs(ap: *F32, bp: *F32, op: *F32) {
-	var col: I64 = 0
-	for col < 4 {
-		let bc = col * 4
-		// SAFETY: caller guarantees ap, bp, and op each address at least 16 valid F32 elements (col in 0..4, row in 0..4).
-		unsafe {
-			let b0 = bp[bc] as F64
-			let b1 = bp[bc + 1] as F64
-			let b2 = bp[bc + 2] as F64
-			let b3 = bp[bc + 3] as F64
-			var row: I64 = 0
-			for row < 4 {
-				op[bc + row] = (ap[row] as F64 * b0 + ap[4 + row] as F64 * b1 + ap[8 + row] as F64 * b2 + ap[12 + row] as F64 * b3) as F32
-				row += 1
-			}
-		}
-		col += 1
+	// SAFETY: caller guarantees ap, bp, and op each address at least 16 valid F32 elements (column-major 4x4).
+	unsafe {
+		let a0 = simd.F32x4.Load(ap)
+		let a1 = simd.F32x4.Load(ap + 4)
+		let a2 = simd.F32x4.Load(ap + 8)
+		let a3 = simd.F32x4.Load(ap + 12)
+
+		let c0 = a3.Fma(
+			simd.F32x4.Splat(bp[3]),
+			a2.Fma(simd.F32x4.Splat(bp[2]), a1.Fma(simd.F32x4.Splat(bp[1]), a0.Mul(simd.F32x4.Splat(bp[0])))),
+		)
+		c0.Store(op)
+
+		let c1 = a3.Fma(
+			simd.F32x4.Splat(bp[7]),
+			a2.Fma(simd.F32x4.Splat(bp[6]), a1.Fma(simd.F32x4.Splat(bp[5]), a0.Mul(simd.F32x4.Splat(bp[4])))),
+		)
+		c1.Store(op + 4)
+
+		let c2 = a3.Fma(
+			simd.F32x4.Splat(bp[11]),
+			a2.Fma(simd.F32x4.Splat(bp[10]), a1.Fma(simd.F32x4.Splat(bp[9]), a0.Mul(simd.F32x4.Splat(bp[8])))),
+		)
+		c2.Store(op + 8)
+
+		let c3 = a3.Fma(
+			simd.F32x4.Splat(bp[15]),
+			a2.Fma(simd.F32x4.Splat(bp[14]), a1.Fma(simd.F32x4.Splat(bp[13]), a0.Mul(simd.F32x4.Splat(bp[12])))),
+		)
+		c3.Store(op + 12)
 	}
 }

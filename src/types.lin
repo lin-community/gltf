@@ -1,7 +1,7 @@
 //! Public data model, errors, limits, and GPU-agnostic output types for the glTF loader.
 
 /// Package version.
-pub const VERSION: String = "0.2.2"
+pub const VERSION: String = "0.2.3"
 
 /// Default maximum input document size and cumulative decoded resource size (64 MiB).
 pub const DEFAULT_MAX_BYTES: I64 = 67_108_864
@@ -320,9 +320,10 @@ def GltfAsset {
 
 // --- Internal resource & budget helpers (shared across module files) ---
 
-/// Resolved buffer payload and its declared glTF `byteLength`.
+/// Resolved buffer payload, start offset within `bytes`, and declared glTF `byteLength`.
 struct BufferData {
 	bytes: List[U8]
+	baseOffset: I64 = 0
 	length: I64
 }
 
