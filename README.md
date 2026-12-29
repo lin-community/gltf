@@ -34,7 +34,7 @@ Add the package to `lin.toml`:
 
 ```toml
 [dependencies]
-"lin-community/gltf" = ">=0.2.0"
+"lin-community/gltf" = ">=0.2.1"
 ```
 
 Then fetch and build:
@@ -44,7 +44,7 @@ lin fetch
 lin build
 ```
 
-Requires Lin `>=0.21.0` (validated with Lin `0.21.3` and smoke-tested with Lin `0.21.0`).
+Requires Lin `>=0.22.0`.
 
 ### Quick Start
 

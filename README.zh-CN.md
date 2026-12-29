@@ -32,7 +32,7 @@
 
 ```toml
 [dependencies]
-"lin-community/gltf" = ">=0.2.0"
+"lin-community/gltf" = ">=0.2.1"
 ```
 
 然后拉取并构建：
@@ -42,7 +42,7 @@ lin fetch
 lin build
 ```
 
-要求 Lin `>=0.21.0`（已用 Lin `0.21.3` 完整验证，并在 Lin `0.21.0` 完成冒烟检查）。
+要求 Lin `>=0.22.0`。
 
 ### 快速开始
 
