@@ -258,6 +258,9 @@ fun ComputeAccessorLayout(
 				}
 				stride = st
 			}
+			if acc.byteOffset > view.byteLength {
+				return .Err(AccessorErr(.OutOfBounds, ctx + ": accessor byteOffset exceeds bufferView bounds"))
+			}
 			if acc.count > 0 {
 				let span = match SafeMulNonNeg(acc.count - 1, stride) {
 					.Some(s) => s

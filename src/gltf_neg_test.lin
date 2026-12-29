@@ -464,3 +464,88 @@ fun TestNegativeNodesScenesImagesAndResources(t: ^testing.Test) {
 	let bufferNegLen = T_StringToBytes(#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":-1}]}"#)
 	T_ExpectLoadErr(t, "buffer negative byteLength", Load(bufferNegLen, lim), .InvalidFormat)
 }
+
+@Test
+fun TestVersionAndMalformedGlbAndZeroCountAccessorOob(t: ^testing.Test) {
+	t.Equal(VERSION, "0.2.2")
+	t.Equal(Version(), "0.2.2")
+
+	let lim = Limits.Default()
+
+	// Truncated GLB headers (0..11 bytes) must fail with .Parse
+	let validGlb = T_MinimalGlb()
+	var cut: I64 = 0
+	for cut < 12 {
+		T_ExpectLoadErr(
+			t,
+			"glb truncated header len=" + cut.ToString(),
+			LoadGlb(T_SliceBytes(validGlb, 0, cut), lim),
+			.Parse,
+		)
+		cut += 1
+	}
+
+	// Bad magic & unsupported GLB versions (1 and 3)
+	let badMagic = T_CloneBytes(validGlb)
+	badMagic.Set(0, b'X')
+	T_ExpectLoadErr(t, "glb bad magic", LoadGlb(badMagic, lim), .Parse)
+
+	let ver1 = T_CloneBytes(validGlb)
+	T_SetU32LE(ver1, 4, 1u32)
+	T_ExpectLoadErr(t, "glb version 1", LoadGlb(ver1, lim), .Unsupported)
+
+	let ver3 = T_CloneBytes(validGlb)
+	T_SetU32LE(ver3, 4, 3u32)
+	T_ExpectLoadErr(t, "glb version 3", LoadGlb(ver3, lim), .Unsupported)
+
+	// Declared length mismatch (shorter and longer)
+	let badLenShort = T_CloneBytes(validGlb)
+	T_SetU32LE(badLenShort, 8, (validGlb.Len() - 4) as U32)
+	T_ExpectLoadErr(t, "glb declared length shorter", LoadGlb(badLenShort, lim), .Parse)
+
+	let badLenLong = T_CloneBytes(validGlb)
+	T_SetU32LE(badLenLong, 8, (validGlb.Len() + 4) as U32)
+	T_ExpectLoadErr(t, "glb declared length longer", LoadGlb(badLenLong, lim), .Parse)
+
+	// Header-only GLB (missing JSON chunk)
+	T_ExpectLoadErr(t, "glb missing json chunk", LoadGlb(T_GlbHeaderOnly(12), lim), .Parse)
+
+	// Unknown chunk before JSON chunk, BIN before JSON, duplicate JSON, duplicate BIN
+	let jsonChunk = T_MakeChunk(0x4E4F534Au32, T_StringToBytes(#"{"asset":{"version":"2.0"}}"#), b' ')
+	let binChunk = T_MakeChunk(0x004E4942u32, T_MakeZeroBytes(4), 0u8)
+	let unkChunk = T_MakeChunk(0x12345678u32, T_MakeZeroBytes(4), 0u8)
+	T_ExpectLoadErr(t, "glb unknown chunk first", LoadGlb(T_BuildGlbChunks([unkChunk, jsonChunk]), lim), .Parse)
+	T_ExpectLoadErr(t, "glb bin before json", LoadGlb(T_BuildGlbChunks([binChunk, jsonChunk]), lim), .Parse)
+	T_ExpectLoadErr(t, "glb duplicate json", LoadGlb(T_BuildGlbChunks([jsonChunk, jsonChunk]), lim), .Parse)
+	T_ExpectLoadErr(t, "glb duplicate bin", LoadGlb(T_BuildGlbChunks([jsonChunk, binChunk, binChunk]), lim), .Parse)
+
+	// Chunk length not multiple of 4 and chunk payload overflowing container
+	let unaligned = T_GlbHeaderOnly(22)
+	T_AppendU32LE(unaligned, 2u32)
+	T_AppendU32LE(unaligned, 0x4E4F534Au32)
+	unaligned.Push(b'{')
+	unaligned.Push(b'}')
+	T_ExpectLoadErr(t, "glb unaligned chunk length", LoadGlb(unaligned, lim), .Parse)
+
+	let overflowChunk = T_GlbHeaderOnly(24)
+	T_AppendU32LE(overflowChunk, 0xFFFFFFFCu32)
+	T_AppendU32LE(overflowChunk, 0x4E4F534Au32)
+	T_AppendU32LE(overflowChunk, 0x20202020u32)
+	T_ExpectLoadErr(t, "glb chunk length overflow", LoadGlb(overflowChunk, lim), .Parse)
+
+	// Truncated trailing chunk header (4 bytes after valid JSON chunk)
+	let truncTrail = T_BuildGlbChunks([jsonChunk])
+	T_AppendU32LE(truncTrail, 4u32)
+	T_SetU32LE(truncTrail, 8, truncTrail.Len() as U32)
+	T_ExpectLoadErr(t, "glb truncated trailing chunk header", LoadGlb(truncTrail, lim), .Parse)
+
+	// Accessor with count=0 but byteOffset > bufferView.byteLength must fail with .OutOfBounds
+	let buf = T_MakeZeroBytes(16)
+	let zeroCountOob = #""accessors":[{"bufferView":0,"byteOffset":20,"componentType":5126,"count":0,"type":"VEC3"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":16}]"#
+	T_ExpectLoadErr(
+		t,
+		"zero-count accessor byteOffset exceeds view byteLength",
+		Load(T_StringToBytes(T_GltfDataUriDoc(buf, zeroCountOob)), lim),
+		.OutOfBounds,
+	)
+}
