@@ -6,7 +6,7 @@ on:
   pull_request:
 
 env:
-  LIN_VERSION: "0.22.0-rc.1"
+  LIN_VERSION: "0.22.0"
 
 permissions:
   contents: read
