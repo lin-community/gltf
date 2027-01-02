@@ -12,7 +12,7 @@ Pure-Lin, zero-dependency glTF 2.0 / GLB loader for the [Lin](https://github.com
 
 ### Positioning
 
-`gltf 0.2.3` is the asset-loader layer for Lin 3D engines, software rasterizers, and GPU renderers. It is pure Lin (no `std.ffi`, `core.ffi`, `@Extern`, or `@Link`), has zero package dependencies, compiles on all Lin targets, and returns a deterministic, GPU-agnostic data model.
+`gltf 0.2.5` is the asset-loader layer for Lin 3D engines, software rasterizers, and GPU renderers. It is pure Lin (no `std.ffi`, `core.ffi`, `@Extern`, or `@Link`), has zero package dependencies, compiles on all Lin targets, and returns a deterministic, GPU-agnostic data model.
 
 ### Features
 
@@ -34,7 +34,7 @@ Add the package to `lin.toml`:
 
 ```toml
 [dependencies]
-"lin-community/gltf" = ">=0.2.3"
+"lin-community/gltf" = ">=0.2.5"
 ```
 
 Then fetch and build:
@@ -126,15 +126,15 @@ fun LoadWithExternalResources(modelBytes: List[U8]) -> Unit {
 
 ### Performance Baselines
 
-Measured on Apple Silicon (`aarch64-macos`, `Lin 0.22.0-rc.1`, `lin bench --opt speed --samples 5 --time 300ms .`):
+Measured on Apple Silicon (`aarch64-macos`, `Lin 0.22.0`, `lin bench --opt speed --time 100ms --samples 3 .`, `v0.2.5`):
 
-| Benchmark | `0.2.2` | `0.2.3` | Speedup | Throughput | Alloc (`0.2.3`) |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `BenchDecodeFloatAligned150k` | 153.2 us | **34.3 us** | **4.47×** | **16.30 GB/s** | 586.0 KB / 2a |
-| `BenchDecodeFloatUnaligned150k` | 159.2 us | **37.7 us** | **4.22×** | **14.83 GB/s** | 586.0 KB / 2a |
-| `BenchSampleSkinMatrices64JointsLinear` | 31.3 us | **23.6 us** | **1.33×** | - | **0 B / 0a** |
-| `BenchSampleSkinMatrices64JointsCubic` | 22.4 us | **17.5 us** | **1.28×** | - | **0 B / 0a** |
-| `BenchLoadGrid50000` | 453.9 us | **401.1 us** | **1.13×** | **2.77 GB/s** | **1.7 MB** / 159a |
+| Benchmark | Median | Throughput | B/op | allocs/op |
+| :--- | ---: | ---: | ---: | ---: |
+| `BenchDecodeFloatAligned150k` | `47.3 us` | `11.80 GB/s` | `586.0 KB` | `2` |
+| `BenchDecodeFloatUnaligned150k` | `51.8 us` | `10.78 GB/s` | `586.0 KB` | `2` |
+| `BenchSampleSkinMatrices64JointsLinear` | `26.5 us` | - | `0 B` | `0` |
+| `BenchSampleSkinMatrices64JointsCubic` | `20.2 us` | - | `0 B` | `0` |
+| `BenchLoadGrid50000` | `437.3 us` | `2.55 GB/s` | `1.7 MB` | `159` |
 
 Notes:
 - `BenchSampleSkinMatrices64Joints*` achieves **0 B / 0 allocs/op** in steady state using SIMD `F32x4` FMA 4×4 matrix multiplication, fast range-exact `FastAcosUnit`/`FastSinHalfPi` Slerp, `ComposeTrsMat4Into`, and uninitialized stack scratch arrays up to 128 nodes.

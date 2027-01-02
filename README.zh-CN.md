@@ -10,7 +10,7 @@
 
 ### 定位
 
-`gltf 0.2.3` 是 Lin 3D 引擎、软件光栅化与原生 GPU 渲染器的资产加载层。它 100% 纯 Lin（无 `std.ffi` / `core.ffi` / `@Extern` / `@Link`）、零第三方依赖、可编译到全部 Lin 目标平台，并输出确定性的 GPU 无关数据模型。
+`gltf 0.2.5` 是 Lin 3D 引擎、软件光栅化与原生 GPU 渲染器的资产加载层。它 100% 纯 Lin（无 `std.ffi` / `core.ffi` / `@Extern` / `@Link`）、零第三方依赖、可编译到全部 Lin 目标平台，并输出确定性的 GPU 无关数据模型。
 
 ### 特性
 
@@ -32,7 +32,7 @@
 
 ```toml
 [dependencies]
-"lin-community/gltf" = ">=0.2.3"
+"lin-community/gltf" = ">=0.2.5"
 ```
 
 然后拉取并构建：
@@ -105,15 +105,15 @@ fun PrintAssetSummary(modelBytes: List[U8]) {
 
 ### 性能基准（Performance Baselines）
 
-实测环境：Apple Silicon（`aarch64-macos`，`Lin 0.22.0-rc.1`，`lin bench --opt speed --samples 5 --time 300ms .`）：
+实测环境：Apple Silicon（`aarch64-macos`，`Lin 0.22.0`，`lin bench --opt speed --time 100ms --samples 3 .`，`v0.2.5`）：
 
-| 基准项 | `0.2.2` | `0.2.3` | 加速比 | 吞吐量 | 内存分配（`0.2.3`） |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `BenchDecodeFloatAligned150k` | 153.2 us | **34.3 us** | **4.47×** | **16.30 GB/s** | 586.0 KB / 2a |
-| `BenchDecodeFloatUnaligned150k` | 159.2 us | **37.7 us** | **4.22×** | **14.83 GB/s** | 586.0 KB / 2a |
-| `BenchSampleSkinMatrices64JointsLinear` | 31.3 us | **23.6 us** | **1.33×** | - | **0 B / 0a** |
-| `BenchSampleSkinMatrices64JointsCubic` | 22.4 us | **17.5 us** | **1.28×** | - | **0 B / 0a** |
-| `BenchLoadGrid50000` | 453.9 us | **401.1 us** | **1.13×** | **2.77 GB/s** | **1.7 MB** / 159a |
+| 基准项 | 中位数 | 吞吐量 | B/op | allocs/op |
+| :--- | ---: | ---: | ---: | ---: |
+| `BenchDecodeFloatAligned150k` | `47.3 us` | `11.80 GB/s` | `586.0 KB` | `2` |
+| `BenchDecodeFloatUnaligned150k` | `51.8 us` | `10.78 GB/s` | `586.0 KB` | `2` |
+| `BenchSampleSkinMatrices64JointsLinear` | `26.5 us` | - | `0 B` | `0` |
+| `BenchSampleSkinMatrices64JointsCubic` | `20.2 us` | - | `0 B` | `0` |
+| `BenchLoadGrid50000` | `437.3 us` | `2.55 GB/s` | `1.7 MB` | `159` |
 
 说明：
 - `BenchSampleSkinMatrices64Joints*` 稳态达到 **`0 B / 0 allocs/op`**，采用 SIMD `F32x4` FMA 4×4 矩阵乘法、范围精确 `FastAcosUnit`/`FastSinHalfPi` Slerp、`ComposeTrsMat4Into` 原地写入与 128 节点内未初始化栈暂存数组。

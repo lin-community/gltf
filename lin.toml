@@ -1,6 +1,6 @@
 [package]
 name = "gltf"
-version = "0.2.4"
+version = "0.2.5"
 lin = ">=0.22.0"
 entry = "src"
 description = "Pure-Lin glTF 2.0 / GLB loader with safe limits, accessors, node transforms, materials, textures, skins, keyframe animations, cameras, and GPU-agnostic decoded output."
