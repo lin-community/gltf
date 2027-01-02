@@ -1,0 +1,463 @@
+//! Validated `SkinHierarchy` with iterative DFS cycle detection and reusable
+//! zero-allocation `SkinningPalette` for GPU vertex shader uniform buffers.
+
+/// Validated node entry in a `SkinHierarchy`.
+pub struct JointNode {
+	pub nodeIndex: I64
+	pub parentNode: I64
+	/// Index in `SkinHierarchy.jointNodes`, or `-1` for non-joint ancestor nodes.
+	pub jointSlot: I64
+	pub name: String
+	pub restPose: JointPose
+	pub restWorld: Mat4
+	pub children: List[I64]
+	pub matrixLocked: Bool = false
+}
+
+/// Validated, acyclic joint hierarchy with deterministic topological evaluation order.
+pub struct SkinHierarchy {
+	pub name: String
+	pub skinIndex: I64
+	pub skeletonRoot: ?I64
+	pub nodes: List[JointNode]
+	pub topoOrder: List[I64]
+	pub jointNodes: List[I64]
+	pub inverseBindMatrices: List[Mat4]
+}
+
+fun DetectCyclesIterativeDfs(nodes: List[GltfNode]) -> Unit ! GltfError {
+	let n = nodes.Len()
+	let state = List[U8].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		state.Push(0 as U8)
+		i += 1
+	}
+	let stackNode = List[I64].WithCapacity(n)
+	let stackChild = List[I64].WithCapacity(n)
+	var start: I64 = 0
+	for start < n {
+		if state[start] != 0 as U8 {
+			start += 1
+			continue
+		}
+		state.Set(start, 1 as U8)
+		stackNode.Push(start)
+		stackChild.Push(0)
+		for stackNode.Len() > 0 {
+			let top = stackNode.Len() - 1
+			let u = stackNode[top]
+			let ci = stackChild[top]
+			let ch = nodes[u].children
+			if ci < ch.Len() {
+				stackChild.Set(top, ci + 1)
+				let v = ch[ci]
+				if state[v] == 1 as U8 {
+					return .Err(GltfError.New(.InvalidFormat, "SkinHierarchy: cycle detected in node graph"))
+				}
+				if state[v] == 0 as U8 {
+					state.Set(v, 1 as U8)
+					stackNode.Push(v)
+					stackChild.Push(0)
+				}
+			} else {
+				state.Set(u, 2 as U8)
+				_ = stackNode.Pop()
+				_ = stackChild.Pop()
+			}
+		}
+		start += 1
+	}
+	.Ok(.())
+}
+
+fun BuildRestPoseForNode(node: GltfNode, localMat: Mat4) -> JointPose ! GltfError {
+	if node.hasMatrix {
+		return .Ok(JointPose.FromMatrix(localMat))
+	}
+	let hasAnyRest = node.restTranslation.Len() > 0 || node.restRotation.Len() > 0 || node.restScale.Len() > 0
+	if !hasAnyRest {
+		return .Ok(JointPose.FromMatrix(localMat))
+	}
+	var t = Vec3.Zero()
+	if node.restTranslation.Len() == 3 {
+		t = Vec3.New(node.restTranslation[0], node.restTranslation[1], node.restTranslation[2])
+		if !t.IsFinite() {
+			return .Err(GltfError.New(.InvalidFormat, "SkinHierarchy: non-finite rest translation"))
+		}
+	}
+	var r = Quat.Identity()
+	if node.restRotation.Len() == 4 {
+		r = Quat.New(node.restRotation[0], node.restRotation[1], node.restRotation[2], node.restRotation[3])
+		if !r.IsFinite() {
+			return .Err(GltfError.New(.InvalidFormat, "SkinHierarchy: non-finite rest rotation"))
+		}
+	}
+	var s = Vec3.One()
+	if node.restScale.Len() == 3 {
+		s = Vec3.New(node.restScale[0], node.restScale[1], node.restScale[2])
+		if !s.IsFinite() {
+			return .Err(GltfError.New(.InvalidFormat, "SkinHierarchy: non-finite rest scale"))
+		}
+	}
+	.Ok(JointPose.FromTrs(t, r, s))
+}
+
+def SkinHierarchy {
+	/// Builds and validates a `SkinHierarchy` from `asset` and `skinIndex`.
+	pub fun FromAsset(asset: GltfAsset, skinIndex: I64) -> SkinHierarchy ! GltfError {
+		if skinIndex < 0 || skinIndex >= asset.skins.Len() {
+			return .Err(GltfError.New(.OutOfBounds, "SkinHierarchy: skinIndex out of range"))
+		}
+		let skin = asset.skins[skinIndex]
+		let jc = skin.joints.Len()
+		if jc <= 0 {
+			return .Err(GltfError.New(.InvalidFormat, "SkinHierarchy: skin must declare at least one joint"))
+		}
+		if skin.inverseBindMatrices.Len() != jc * 16 {
+			return .Err(GltfError.New(.InvalidFormat, "SkinHierarchy: inverseBindMatrices count mismatch"))
+		}
+		let nc = asset.nodes.Len()
+		match skin.skeleton {
+			.Some(sk) => {
+				if sk < 0 || sk >= nc {
+					return .Err(GltfError.New(.OutOfBounds, "SkinHierarchy: skeleton root index out of range"))
+				}
+			}
+			.None => {}
+		}
+		let jointSlots = List[I64].WithCapacity(nc)
+		let parents = List[I64].WithCapacity(nc)
+		var i: I64 = 0
+		for i < nc {
+			jointSlots.Push(-1)
+			parents.Push(-1)
+			i += 1
+		}
+		let jointNodes = List[I64].WithCapacity(jc)
+		let ibms = List[Mat4].WithCapacity(jc)
+		let rawIbm = skin.inverseBindMatrices
+		var ji: I64 = 0
+		for ji < jc {
+			let j = skin.joints[ji]
+			if j < 0 || j >= nc {
+				return .Err(GltfError.New(.OutOfBounds, "SkinHierarchy: joint node index out of range"))
+			}
+			if jointSlots[j] < 0 {
+				jointSlots.Set(j, ji)
+			}
+			jointNodes.Push(j)
+			let m = try Mat4.FromSlice(rawIbm[ji * 16..ji * 16 + 16])
+			ibms.Push(m)
+			ji += 1
+		}
+		i = 0
+		for i < nc {
+			let ch = asset.nodes[i].children
+			var ci: I64 = 0
+			for ci < ch.Len() {
+				let c = ch[ci]
+				if c < 0 || c >= nc {
+					return .Err(GltfError.New(.OutOfBounds, "SkinHierarchy: child node index out of range"))
+				}
+				if c == i {
+					return .Err(GltfError.New(.InvalidFormat, "SkinHierarchy: node references itself"))
+				}
+				if parents[c] != -1 {
+					return .Err(GltfError.New(.InvalidFormat, "SkinHierarchy: node has multiple parents"))
+				}
+				parents.Set(c, i)
+				ci += 1
+			}
+			i += 1
+		}
+		try DetectCyclesIterativeDfs(asset.nodes)
+		let topo = List[I64].WithCapacity(nc)
+		i = 0
+		for i < nc {
+			if parents[i] < 0 {
+				topo.Push(i)
+			}
+			i += 1
+		}
+		var head: I64 = 0
+		for head < topo.Len() {
+			let u = topo[head]
+			head += 1
+			let ch = asset.nodes[u].children
+			var ci: I64 = 0
+			for ci < ch.Len() {
+				topo.Push(ch[ci])
+				ci += 1
+			}
+		}
+		if topo.Len() != nc {
+			return .Err(GltfError.New(.InvalidFormat, "SkinHierarchy: disconnected cycle in node graph"))
+		}
+		let jointNodeList = List[JointNode].WithCapacity(nc)
+		i = 0
+		for i < nc {
+			let gn = asset.nodes[i]
+			let localMat = try Mat4.FromList(gn.localMatrix)
+			let worldMat = try Mat4.FromList(gn.worldMatrix)
+			let restPose = try BuildRestPoseForNode(gn, localMat)
+			jointNodeList.Push(JointNode{
+				nodeIndex: i
+				parentNode: parents[i]
+				jointSlot: jointSlots[i]
+				name: gn.name
+				restPose: restPose
+				restWorld: worldMat
+				children: gn.children
+				matrixLocked: gn.hasMatrix
+			})
+			i += 1
+		}
+		.Ok(SkinHierarchy{
+			name: skin.name
+			skinIndex: skinIndex
+			skeletonRoot: skin.skeleton
+			nodes: jointNodeList
+			topoOrder: topo
+			jointNodes: jointNodes
+			inverseBindMatrices: ibms
+		})
+	}
+
+	/// Returns the number of skin joints.
+	pub fun JointCount(self) -> I64 {
+		self.jointNodes.Len()
+	}
+
+	/// Returns the total number of nodes in the hierarchy.
+	pub fun NodeCount(self) -> I64 {
+		self.nodes.Len()
+	}
+
+	/// Returns a newly allocated list of rest poses for every node in the hierarchy.
+	pub fun RestPoses(self) -> List[JointPose] {
+		let n = self.nodes.Len()
+		let out = List[JointPose].WithCapacity(n)
+		var i: I64 = 0
+		for i < n {
+			out.Push(self.nodes[i].restPose)
+			i += 1
+		}
+		out
+	}
+
+	/// Copies rest poses into `poses` without steady-state heap allocation.
+	pub fun CopyRestPosesInto(self, var poses: List[JointPose]) {
+		let n = self.nodes.Len()
+		if poses.Len() == n {
+			var i: I64 = 0
+			for i < n {
+				poses.Set(i, self.nodes[i].restPose)
+				i += 1
+			}
+			return
+		}
+		poses.Clear()
+		if poses.Cap() < n {
+			poses.Reserve(n)
+		}
+		var i: I64 = 0
+		for i < n {
+			poses.Push(self.nodes[i].restPose)
+			i += 1
+		}
+	}
+}
+
+/// Pre-allocated, reusable `Mat4` joint matrix palette for GPU vertex skinning.
+pub struct SkinningPalette {
+	pub matrices: List[Mat4]
+	worldScratch: List[Mat4]
+}
+
+fun EnsureMat4ListLen(var dst: List[Mat4], n: I64) {
+	if dst.Len() == n {
+		return
+	}
+	dst.Clear()
+	if dst.Cap() < n {
+		dst.Reserve(n)
+	}
+	let id = Mat4.Identity()
+	var i: I64 = 0
+	for i < n {
+		dst.Push(id)
+		i += 1
+	}
+}
+
+def SkinningPalette {
+	/// Creates a palette pre-allocated for `jointCount` identity joint matrices.
+	pub fun New(jointCount: I64) -> SkinningPalette {
+		let n = if jointCount < 0 { 0 } else { jointCount }
+		var mats = List[Mat4].WithCapacity(n)
+		EnsureMat4ListLen(var mats, n)
+		SkinningPalette{ matrices: mats; worldScratch: List[Mat4].WithCapacity(n) }
+	}
+
+	/// Creates a palette pre-allocated for `hierarchy` (joints and world scratch).
+	pub fun ForHierarchy(hierarchy: SkinHierarchy) -> SkinningPalette {
+		let jc = hierarchy.jointNodes.Len()
+		let nc = hierarchy.nodes.Len()
+		var mats = List[Mat4].WithCapacity(jc)
+		var worlds = List[Mat4].WithCapacity(nc)
+		EnsureMat4ListLen(var mats, jc)
+		EnsureMat4ListLen(var worlds, nc)
+		SkinningPalette{ matrices: mats; worldScratch: worlds }
+	}
+
+	/// Returns the number of joint matrices in this palette.
+	pub fun Len(self) -> I64 {
+		self.matrices.Len()
+	}
+
+	/// Returns the palette matrix for `jointIndex`.
+	pub fun MatrixAt(self, jointIndex: I64) -> Mat4 ! GltfError {
+		if jointIndex < 0 || jointIndex >= self.matrices.Len() {
+			return .Err(GltfError.New(.OutOfBounds, "SkinningPalette.MatrixAt: jointIndex out of range"))
+		}
+		.Ok(self.matrices[jointIndex])
+	}
+
+	/// Computes joint matrices `(invMeshWorld * worldJoint[i] * inverseBindMatrix[i])`
+	/// into `self` without steady-state allocations.
+	pub fun BuildPaletteInto(
+		var self,
+		hierarchy: SkinHierarchy,
+		localPoses: List[JointPose],
+		invMeshWorld: ?Mat4,
+	) -> Unit ! GltfError {
+		let nc = hierarchy.nodes.Len()
+		if localPoses.Len() != nc {
+			return .Err(GltfError.New(.InvalidFormat, "SkinningPalette.BuildPaletteInto: localPoses length mismatch"))
+		}
+		if let .Some(invM) = invMeshWorld {
+			if !invM.IsFinite() {
+				return .Err(GltfError.New(.InvalidFormat, "SkinningPalette.BuildPaletteInto: non-finite invMeshWorld"))
+			}
+		}
+		EnsureMat4ListLen(var self.worldScratch, nc)
+		let order = hierarchy.topoOrder
+		var oi: I64 = 0
+		for oi < nc {
+			let u = order[oi]
+			let localMat = localPoses[u].ToMat4()
+			let parent = hierarchy.nodes[u].parentNode
+			if parent < 0 {
+				self.worldScratch.Set(u, localMat)
+			} else {
+				self.worldScratch.Set(u, self.worldScratch[parent].Mul(localMat))
+			}
+			oi += 1
+		}
+		let jc = hierarchy.jointNodes.Len()
+		EnsureMat4ListLen(var self.matrices, jc)
+		match invMeshWorld {
+			.Some(invM) => {
+				var ji: I64 = 0
+				for ji < jc {
+					let nodeIdx = hierarchy.jointNodes[ji]
+					let jm = invM.Mul(self.worldScratch[nodeIdx])
+						.Mul(hierarchy.inverseBindMatrices[ji])
+					self.matrices.Set(ji, jm)
+					ji += 1
+				}
+			}
+			.None => {
+				var ji: I64 = 0
+				for ji < jc {
+					let nodeIdx = hierarchy.jointNodes[ji]
+					let jm = self.worldScratch[nodeIdx].Mul(hierarchy.inverseBindMatrices[ji])
+					self.matrices.Set(ji, jm)
+					ji += 1
+				}
+			}
+		}
+		.Ok(.())
+	}
+
+	/// Computes the bind-pose skinning palette from `hierarchy` rest worlds.
+	pub fun BuildBindPoseInto(var self, hierarchy: SkinHierarchy, invMeshWorld: ?Mat4) -> Unit ! GltfError {
+		if let .Some(invM) = invMeshWorld {
+			if !invM.IsFinite() {
+				return .Err(GltfError.New(.InvalidFormat, "SkinningPalette.BuildBindPoseInto: non-finite invMeshWorld"))
+			}
+		}
+		let jc = hierarchy.jointNodes.Len()
+		EnsureMat4ListLen(var self.matrices, jc)
+		match invMeshWorld {
+			.Some(invM) => {
+				var ji: I64 = 0
+				for ji < jc {
+					let nodeIdx = hierarchy.jointNodes[ji]
+					let jm = invM.Mul(hierarchy.nodes[nodeIdx].restWorld)
+						.Mul(hierarchy.inverseBindMatrices[ji])
+					self.matrices.Set(ji, jm)
+					ji += 1
+				}
+			}
+			.None => {
+				var ji: I64 = 0
+				for ji < jc {
+					let nodeIdx = hierarchy.jointNodes[ji]
+					let jm = hierarchy.nodes[nodeIdx].restWorld.Mul(hierarchy.inverseBindMatrices[ji])
+					self.matrices.Set(ji, jm)
+					ji += 1
+				}
+			}
+		}
+		.Ok(.())
+	}
+
+	/// Convenience constructor that allocates and populates a `SkinningPalette`.
+	pub fun BuildPalette(
+		hierarchy: SkinHierarchy,
+		localPoses: List[JointPose],
+		invMeshWorld: ?Mat4,
+	) -> SkinningPalette ! GltfError {
+		var palette = SkinningPalette.ForHierarchy(hierarchy)
+		try palette.BuildPaletteInto(hierarchy, localPoses, invMeshWorld)
+		.Ok(palette)
+	}
+
+	/// Writes tightly packed `jointCount * 16` column-major `F32` floats into `out`
+	/// for GPU vertex-shader uniform/storage buffers (zero steady-state allocation).
+	pub fun WritePaletteF32Into(self, var out: List[F32]) -> Unit ! GltfError {
+		let jc = self.matrices.Len()
+		let needed = jc * 16
+		if out.Len() == needed {
+			var ji: I64 = 0
+			for ji < jc {
+				let a = self.matrices[ji].m
+				let base = ji * 16
+				var k: I64 = 0
+				for k < 16 {
+					out.Set(base + k, a[k])
+					k += 1
+				}
+				ji += 1
+			}
+			return .Ok(.())
+		}
+		out.Clear()
+		if out.Cap() < needed {
+			out.Reserve(needed)
+		}
+		var ji: I64 = 0
+		for ji < jc {
+			let a = self.matrices[ji].m
+			var k: I64 = 0
+			for k < 16 {
+				out.Push(a[k])
+				k += 1
+			}
+			ji += 1
+		}
+		.Ok(.())
+	}
+}

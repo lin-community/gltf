@@ -1,0 +1,95 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+struct SB_PaletteBenchState {
+	step: I64
+	poses: List[JointPose]
+	palette: SkinningPalette
+	gpuBuf: List[F32]
+}
+
+fun SB_StepPalette(hier: SkinHierarchy, state: ^SB_PaletteBenchState) -> F32 {
+	state.step += 1
+	match state.palette.BuildPaletteInto(hier, state.poses, .None) {
+		.Ok(_) => {
+			match state.palette.WritePaletteF32Into(var state.gpuBuf) {
+				.Ok(_) => state.gpuBuf[0] + state.gpuBuf[state.gpuBuf.Len() - 4]
+				.Err(e) => panic ("WritePaletteF32Into failed: " + e.ToString())
+			}
+		}
+		.Err(e) => panic ("BuildPaletteInto failed: " + e.ToString())
+	}
+}
+
+fun SB_StepCubicAnim(hier: SkinHierarchy, eval: AnimationEvaluator, state: ^SB_PaletteBenchState) -> F32 {
+	let tm = (state.step % 150) as F64 * 0.01
+	state.step += 1
+	match eval.EvaluateSkinPaletteInto(hier, tm, true, .None, var state.poses, var state.palette) {
+		.Ok(_) => state.palette.matrices[0].m[0] + state.palette.matrices[63].m[12]
+		.Err(e) => panic ("EvaluateSkinPaletteInto failed: " + e.ToString())
+	}
+}
+
+@Bench
+fun BenchSkinningPalette64Joints(b: ^testing.Bench) {
+	let asset = match Load(A_BuildSkinAnim64Glb(false), Limits.Default()) {
+		.Ok(a) => a
+		.Err(e) => panic ("64-joint load failed: " + e.ToString())
+	}
+	let hier = match SkinHierarchy.FromAsset(asset, 0) {
+		.Ok(h) => h
+		.Err(e) => panic ("SkinHierarchy failed: " + e.ToString())
+	}
+	let eval = match AnimationEvaluator.FromAsset(asset, 0) {
+		.Ok(ev) => ev
+		.Err(e) => panic ("AnimationEvaluator failed: " + e.ToString())
+	}
+	var poses = List[JointPose].WithCapacity(hier.NodeCount())
+	match eval.EvaluatePosesInto(hier, 0.5, false, var poses) {
+		.Ok(_) => {}
+		.Err(e) => panic ("EvaluatePosesInto failed: " + e.ToString())
+	}
+	var pal = SkinningPalette.ForHierarchy(hier)
+	var gpuBuf = List[F32].WithCapacity(64 * 16)
+	match pal.BuildPaletteInto(hier, poses, .None) {
+		.Ok(_) => {}
+		.Err(e) => panic ("warmup palette failed: " + e.ToString())
+	}
+	match pal.WritePaletteF32Into(var gpuBuf) {
+		.Ok(_) => {}
+		.Err(e) => panic ("warmup write failed: " + e.ToString())
+	}
+	let state = box SB_PaletteBenchState{
+		step: 0
+		poses: poses
+		palette: pal
+		gpuBuf: gpuBuf
+	}
+	b.Iter { => b.Keep(SB_StepPalette(hier, state)) }
+}
+
+@Bench
+fun BenchAnimationEvalCubicSpline(b: ^testing.Bench) {
+	let asset = match Load(A_BuildSkinAnim64Glb(true), Limits.Default()) {
+		.Ok(a) => a
+		.Err(e) => panic ("64-joint cubic load failed: " + e.ToString())
+	}
+	let hier = match SkinHierarchy.FromAsset(asset, 0) {
+		.Ok(h) => h
+		.Err(e) => panic ("SkinHierarchy failed: " + e.ToString())
+	}
+	let eval = match AnimationEvaluator.FromAsset(asset, 0) {
+		.Ok(ev) => ev
+		.Err(e) => panic ("AnimationEvaluator failed: " + e.ToString())
+	}
+	let poses = hier.RestPoses()
+	let pal = SkinningPalette.ForHierarchy(hier)
+	let state = box SB_PaletteBenchState{
+		step: 0
+		poses: poses
+		palette: pal
+		gpuBuf: []
+	}
+	b.Iter { => b.Keep(SB_StepCubicAnim(hier, eval, state)) }
+}

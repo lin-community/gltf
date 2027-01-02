@@ -1,0 +1,419 @@
+//! Validated `KeyframeSampler` and `ChannelPath` supporting `Step`, `Linear`
+//! (with shortest-path quaternion Slerp), and `CubicSpline` Hermite evaluation.
+
+import core.math
+
+/// Animation target property channel path.
+pub enum ChannelPath {
+	Translation
+	Rotation
+	Scale
+	Weights
+}
+
+/// Returns the glTF 2.0 string name for a `ChannelPath`.
+pub fun ChannelPathName(path: ChannelPath) -> String {
+	match path {
+		.Translation => "translation"
+		.Rotation => "rotation"
+		.Scale => "scale"
+		.Weights => "weights"
+	}
+}
+
+fun ParseChannelPath(name: String) -> ChannelPath ! GltfError {
+	if name == "translation" {
+		return .Ok(.Translation)
+	}
+	if name == "rotation" {
+		return .Ok(.Rotation)
+	}
+	if name == "scale" {
+		return .Ok(.Scale)
+	}
+	if name == "weights" {
+		return .Ok(.Weights)
+	}
+	.Err(GltfError.New(.InvalidFormat, "AnimationEvaluator: invalid channel path " + name))
+}
+
+fun NormalizeSampleTime(timeSec: F64, tStart: F64, tEnd: F64, looping: Bool) -> F64 {
+	if !looping {
+		if timeSec <= tStart {
+			return tStart
+		}
+		if timeSec >= tEnd {
+			return tEnd
+		}
+		return timeSec
+	}
+	let span = tEnd - tStart
+	if !(span > 0.0) {
+		return tStart
+	}
+	let rel = timeSec - tStart
+	let wrapped = tStart + (rel - math.Floor(rel / span) * span)
+	if wrapped < tStart {
+		return tStart
+	}
+	if wrapped > tEnd {
+		return tEnd
+	}
+	wrapped
+}
+
+/// Validated keyframe sampler supporting `Step`, `Linear` (including quaternion Slerp),
+/// and `CubicSpline` Hermite interpolation with clamping or looping time wrap.
+pub struct KeyframeSampler {
+	pub inputs: List[F32]
+	pub outputs: List[F32]
+	pub interpolation: GltfInterpolation
+	pub componentCount: I64
+}
+
+def KeyframeSampler {
+	/// Constructs and validates a `KeyframeSampler`.
+	///
+	/// Rejects empty/unsorted/non-finite timestamps, non-positive `componentCount`,
+	/// mismatched output length, and non-finite output values.
+	pub fun New(
+		inputs: List[F32],
+		outputs: List[F32],
+		interpolation: GltfInterpolation,
+		componentCount: I64,
+	) -> KeyframeSampler ! GltfError {
+		let n = inputs.Len()
+		if n <= 0 {
+			return .Err(GltfError.New(.InvalidFormat, "KeyframeSampler: inputs must not be empty"))
+		}
+		if componentCount <= 0 {
+			return .Err(GltfError.New(.InvalidFormat, "KeyframeSampler: componentCount must be > 0"))
+		}
+		var i: I64 = 0
+		for i < n {
+			if !IsFiniteF32(inputs[i]) {
+				return .Err(GltfError.New(.InvalidFormat, "KeyframeSampler: non-finite keyframe timestamp"))
+			}
+			if i > 0 && inputs[i] < inputs[i - 1] {
+				return .Err(GltfError.New(.InvalidFormat, "KeyframeSampler: timestamps must be non-decreasing"))
+			}
+			i += 1
+		}
+		let mult: I64 = match interpolation {
+			.CubicSpline => 3
+			_ => 1
+		}
+		let expectedPerKey = match SafeMulNonNeg(componentCount, mult) {
+			.Some(v) => v
+			.None => return .Err(GltfError.New(.LimitExceeded, "KeyframeSampler: stride overflow"))
+		}
+		let expectedOutputs = match SafeMulNonNeg(n, expectedPerKey) {
+			.Some(v) => v
+			.None => return .Err(GltfError.New(.LimitExceeded, "KeyframeSampler: output length overflow"))
+		}
+		if outputs.Len() != expectedOutputs {
+			return .Err(GltfError.New(.InvalidFormat, "KeyframeSampler: outputs length mismatch"))
+		}
+		i = 0
+		for i < outputs.Len() {
+			if !IsFiniteF32(outputs[i]) {
+				return .Err(GltfError.New(.InvalidFormat, "KeyframeSampler: non-finite output value"))
+			}
+			i += 1
+		}
+		.Ok(KeyframeSampler{
+			inputs: inputs
+			outputs: outputs
+			interpolation: interpolation
+			componentCount: componentCount
+		})
+	}
+
+	/// Wraps a decoded `GltfAnimSampler` with explicit `componentCount`.
+	pub fun FromGltfSampler(sampler: GltfAnimSampler, componentCount: I64) -> KeyframeSampler ! GltfError {
+		KeyframeSampler.New(sampler.inputs, sampler.outputs, sampler.interpolation, componentCount)
+	}
+
+	/// Returns the first keyframe timestamp in seconds.
+	pub fun StartTime(self) -> F64 {
+		self.inputs[0] as F64
+	}
+
+	/// Returns the last keyframe timestamp in seconds.
+	pub fun EndTime(self) -> F64 {
+		self.inputs[self.inputs.Len() - 1] as F64
+	}
+
+	/// Returns the sampler time span (`EndTime() - StartTime()`).
+	pub fun Duration(self) -> F64 {
+		self.EndTime() - self.StartTime()
+	}
+
+	/// Evaluates a 3-component channel (`Translation` or `Scale`) at `timeSec`.
+	pub fun SampleVec3(self, timeSec: F64, looping: Bool) -> Vec3 ! GltfError {
+		if self.componentCount != 3 {
+			return .Err(GltfError.New(.InvalidFormat, "KeyframeSampler.SampleVec3: requires componentCount == 3"))
+		}
+		if !IsFiniteF64(timeSec) {
+			return .Err(GltfError.New(.InvalidFormat, "KeyframeSampler.SampleVec3: timeSec must be finite"))
+		}
+		let n = self.inputs.Len()
+		let t = NormalizeSampleTime(timeSec, self.inputs[0] as F64, self.inputs[n - 1] as F64, looping)
+		let stride: I64 = match self.interpolation {
+			.CubicSpline => 9
+			_ => 3
+		}
+		let valOff: I64 = match self.interpolation {
+			.CubicSpline => 3
+			_ => 0
+		}
+		let out = self.outputs
+		if n == 1 || t <= self.inputs[0] as F64 {
+			return .Ok(Vec3.New(out[valOff], out[valOff + 1], out[valOff + 2]))
+		}
+		if t >= self.inputs[n - 1] as F64 {
+			let base = (n - 1) * stride + valOff
+			return .Ok(Vec3.New(out[base], out[base + 1], out[base + 2]))
+		}
+		let k0 = FindKeyframeSegment(self.inputs, t)
+		let b0 = k0 * stride
+		match self.interpolation {
+			.Step => .Ok(Vec3.New(out[b0], out[b0 + 1], out[b0 + 2]))
+			.Linear => {
+				let t0 = self.inputs[k0] as F64
+				let t1 = self.inputs[k0 + 1] as F64
+				let dt = t1 - t0
+				if !(dt > 0.0) {
+					return .Ok(Vec3.New(out[b0], out[b0 + 1], out[b0 + 2]))
+				}
+				let u = (t - t0) / dt
+				let b1 = (k0 + 1) * stride
+				let x = out[b0] as F64 + (out[b1] as F64 - out[b0] as F64) * u
+				let y = out[b0 + 1] as F64 + (out[b1 + 1] as F64 - out[b0 + 1] as F64) * u
+				let z = out[b0 + 2] as F64 + (out[b1 + 2] as F64 - out[b0 + 2] as F64) * u
+				.Ok(Vec3.New(x as F32, y as F32, z as F32))
+			}
+			.CubicSpline => {
+				let t0 = self.inputs[k0] as F64
+				let t1 = self.inputs[k0 + 1] as F64
+				let dt = t1 - t0
+				if !(dt > 0.0) {
+					return .Ok(Vec3.New(out[b0 + 3], out[b0 + 4], out[b0 + 5]))
+				}
+				let s = (t - t0) / dt
+				let s2 = s * s
+				let s3 = s2 * s
+				let h00 = 2.0 * s3 - 3.0 * s2 + 1.0
+				let h10 = s3 - 2.0 * s2 + s
+				let h01 = -2.0 * s3 + 3.0 * s2
+				let h11 = s3 - s2
+				let b1 = (k0 + 1) * 9
+				let x = h00 * out[b0 + 3] as F64 + h10 * (dt * out[b0 + 6] as F64) +
+					h01 * out[b1 + 3] as F64 + h11 * (dt * out[b1] as F64)
+				let y = h00 * out[b0 + 4] as F64 + h10 * (dt * out[b0 + 7] as F64) +
+					h01 * out[b1 + 4] as F64 + h11 * (dt * out[b1 + 1] as F64)
+				let z = h00 * out[b0 + 5] as F64 + h10 * (dt * out[b0 + 8] as F64) +
+					h01 * out[b1 + 5] as F64 + h11 * (dt * out[b1 + 2] as F64)
+				.Ok(Vec3.New(x as F32, y as F32, z as F32))
+			}
+		}
+	}
+
+	/// Evaluates a 4-component rotation quaternion channel at `timeSec`.
+	/// Uses shortest-path Slerp for `Linear` and normalized Hermite evaluation for `CubicSpline`.
+	pub fun SampleQuat(self, timeSec: F64, looping: Bool) -> Quat ! GltfError {
+		if self.componentCount != 4 {
+			return .Err(GltfError.New(.InvalidFormat, "KeyframeSampler.SampleQuat: requires componentCount == 4"))
+		}
+		if !IsFiniteF64(timeSec) {
+			return .Err(GltfError.New(.InvalidFormat, "KeyframeSampler.SampleQuat: timeSec must be finite"))
+		}
+		let n = self.inputs.Len()
+		let t = NormalizeSampleTime(timeSec, self.inputs[0] as F64, self.inputs[n - 1] as F64, looping)
+		let stride: I64 = match self.interpolation {
+			.CubicSpline => 12
+			_ => 4
+		}
+		let valOff: I64 = match self.interpolation {
+			.CubicSpline => 4
+			_ => 0
+		}
+		let out = self.outputs
+		if n == 1 || t <= self.inputs[0] as F64 {
+			let q = NormalizeQuat4([out[valOff], out[valOff + 1], out[valOff + 2], out[valOff + 3]])
+			return .Ok(Quat.New(q[0], q[1], q[2], q[3]))
+		}
+		if t >= self.inputs[n - 1] as F64 {
+			let base = (n - 1) * stride + valOff
+			let q = NormalizeQuat4([out[base], out[base + 1], out[base + 2], out[base + 3]])
+			return .Ok(Quat.New(q[0], q[1], q[2], q[3]))
+		}
+		let k0 = FindKeyframeSegment(self.inputs, t)
+		let b0 = k0 * stride
+		match self.interpolation {
+			.Step => {
+				let q = NormalizeQuat4([out[b0], out[b0 + 1], out[b0 + 2], out[b0 + 3]])
+				.Ok(Quat.New(q[0], q[1], q[2], q[3]))
+			}
+			.Linear => {
+				let t0 = self.inputs[k0] as F64
+				let t1 = self.inputs[k0 + 1] as F64
+				let dt = t1 - t0
+				if !(dt > 0.0) {
+					let q = NormalizeQuat4([out[b0], out[b0 + 1], out[b0 + 2], out[b0 + 3]])
+					return .Ok(Quat.New(q[0], q[1], q[2], q[3]))
+				}
+				let u = (t - t0) / dt
+				let b1 = (k0 + 1) * stride
+				let q = SlerpQuat4(
+					[out[b0], out[b0 + 1], out[b0 + 2], out[b0 + 3]],
+					[out[b1], out[b1 + 1], out[b1 + 2], out[b1 + 3]],
+					u,
+				)
+				.Ok(Quat.New(q[0], q[1], q[2], q[3]))
+			}
+			.CubicSpline => {
+				let t0 = self.inputs[k0] as F64
+				let t1 = self.inputs[k0 + 1] as F64
+				let dt = t1 - t0
+				if !(dt > 0.0) {
+					let q = NormalizeQuat4([out[b0 + 4], out[b0 + 5], out[b0 + 6], out[b0 + 7]])
+					return .Ok(Quat.New(q[0], q[1], q[2], q[3]))
+				}
+				let s = (t - t0) / dt
+				let s2 = s * s
+				let s3 = s2 * s
+				let h00 = 2.0 * s3 - 3.0 * s2 + 1.0
+				let h10 = s3 - 2.0 * s2 + s
+				let h01 = -2.0 * s3 + 3.0 * s2
+				let h11 = s3 - s2
+				let b1 = (k0 + 1) * 12
+				let x = h00 * out[b0 + 4] as F64 + h10 * (dt * out[b0 + 8] as F64) +
+					h01 * out[b1 + 4] as F64 + h11 * (dt * out[b1] as F64)
+				let y = h00 * out[b0 + 5] as F64 + h10 * (dt * out[b0 + 9] as F64) +
+					h01 * out[b1 + 5] as F64 + h11 * (dt * out[b1 + 1] as F64)
+				let z = h00 * out[b0 + 6] as F64 + h10 * (dt * out[b0 + 10] as F64) +
+					h01 * out[b1 + 6] as F64 + h11 * (dt * out[b1 + 2] as F64)
+				let w = h00 * out[b0 + 7] as F64 + h10 * (dt * out[b0 + 11] as F64) +
+					h01 * out[b1 + 7] as F64 + h11 * (dt * out[b1 + 3] as F64)
+				let q = NormalizeQuat4([x as F32, y as F32, z as F32, w as F32])
+				.Ok(Quat.New(q[0], q[1], q[2], q[3]))
+			}
+		}
+	}
+
+	/// Evaluates an arbitrary-width scalar/morph-weight channel into `outWeights`.
+	pub fun SampleWeightsInto(self, timeSec: F64, looping: Bool, var outWeights: List[F32]) -> Unit ! GltfError {
+		if !IsFiniteF64(timeSec) {
+			return .Err(GltfError.New(.InvalidFormat, "KeyframeSampler.SampleWeightsInto: timeSec must be finite"))
+		}
+		let c = self.componentCount
+		let n = self.inputs.Len()
+		let t = NormalizeSampleTime(timeSec, self.inputs[0] as F64, self.inputs[n - 1] as F64, looping)
+		let stride = match self.interpolation {
+			.CubicSpline => c * 3
+			_ => c
+		}
+		let valOff = match self.interpolation {
+			.CubicSpline => c
+			_ => 0
+		}
+		if outWeights.Len() != c {
+			outWeights.Clear()
+			if outWeights.Cap() < c {
+				outWeights.Reserve(c)
+			}
+			var i: I64 = 0
+			for i < c {
+				outWeights.Push(0.0 as F32)
+				i += 1
+			}
+		}
+		let out = self.outputs
+		if n == 1 || t <= self.inputs[0] as F64 {
+			var i: I64 = 0
+			for i < c {
+				outWeights.Set(i, out[valOff + i])
+				i += 1
+			}
+			return .Ok(.())
+		}
+		if t >= self.inputs[n - 1] as F64 {
+			let base = (n - 1) * stride + valOff
+			var i: I64 = 0
+			for i < c {
+				outWeights.Set(i, out[base + i])
+				i += 1
+			}
+			return .Ok(.())
+		}
+		let k0 = FindKeyframeSegment(self.inputs, t)
+		let b0 = k0 * stride
+		match self.interpolation {
+			.Step => {
+				var i: I64 = 0
+				for i < c {
+					outWeights.Set(i, out[b0 + i])
+					i += 1
+				}
+			}
+			.Linear => {
+				let t0 = self.inputs[k0] as F64
+				let t1 = self.inputs[k0 + 1] as F64
+				let dt = t1 - t0
+				if !(dt > 0.0) {
+					var i: I64 = 0
+					for i < c {
+						outWeights.Set(i, out[b0 + i])
+						i += 1
+					}
+					return .Ok(.())
+				}
+				let u = (t - t0) / dt
+				let b1 = (k0 + 1) * stride
+				var i: I64 = 0
+				for i < c {
+					let v = out[b0 + i] as F64 + (out[b1 + i] as F64 - out[b0 + i] as F64) * u
+					outWeights.Set(i, v as F32)
+					i += 1
+				}
+			}
+			.CubicSpline => {
+				let t0 = self.inputs[k0] as F64
+				let t1 = self.inputs[k0 + 1] as F64
+				let dt = t1 - t0
+				if !(dt > 0.0) {
+					var i: I64 = 0
+					for i < c {
+						outWeights.Set(i, out[b0 + c + i])
+						i += 1
+					}
+					return .Ok(.())
+				}
+				let s = (t - t0) / dt
+				let s2 = s * s
+				let s3 = s2 * s
+				let h00 = 2.0 * s3 - 3.0 * s2 + 1.0
+				let h10 = s3 - 2.0 * s2 + s
+				let h01 = -2.0 * s3 + 3.0 * s2
+				let h11 = s3 - s2
+				let b1 = (k0 + 1) * stride
+				var i: I64 = 0
+				for i < c {
+					let v = h00 * out[b0 + c + i] as F64 + h10 * (dt * out[b0 + 2 * c + i] as F64) +
+						h01 * out[b1 + c + i] as F64 + h11 * (dt * out[b1 + i] as F64)
+					outWeights.Set(i, v as F32)
+					i += 1
+				}
+			}
+		}
+		.Ok(.())
+	}
+
+	/// Convenience wrapper returning a newly allocated morph-weight list.
+	pub fun SampleWeights(self, timeSec: F64, looping: Bool) -> List[F32] ! GltfError {
+		var out = List[F32].WithCapacity(self.componentCount)
+		try self.SampleWeightsInto(timeSec, looping, var out)
+		.Ok(out)
+	}
+}

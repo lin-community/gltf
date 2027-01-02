@@ -1,0 +1,397 @@
+//! Core skinning math types: `Vec3`, `Quat`, column-major `Mat4`, and `JointPose`.
+
+import core.math
+
+/// 3D single-precision vector used for translations, scales, points, and directions.
+pub struct Vec3 {
+	pub x: F32
+	pub y: F32
+	pub z: F32
+}
+
+def Vec3 {
+	/// Constructs a `Vec3`.
+	pub fun New(x: F32, y: F32, z: F32) -> Vec3 {
+		Vec3{ x: x; y: y; z: z }
+	}
+
+	/// Returns `(0, 0, 0)`.
+	pub fun Zero() -> Vec3 {
+		Vec3{ x: 0.0 as F32; y: 0.0 as F32; z: 0.0 as F32 }
+	}
+
+	/// Returns `(1, 1, 1)`.
+	pub fun One() -> Vec3 {
+		Vec3{ x: 1.0 as F32; y: 1.0 as F32; z: 1.0 as F32 }
+	}
+
+	/// Returns `true` when all three components are finite.
+	pub fun IsFinite(self) -> Bool {
+		IsFiniteF32(self.x) && IsFiniteF32(self.y) && IsFiniteF32(self.z)
+	}
+
+	/// Linearly interpolates between `self` and `other` at factor `t`.
+	pub fun Lerp(self, other: Vec3, t: F64) -> Vec3 {
+		let x = self.x as F64 + (other.x as F64 - self.x as F64) * t
+		let y = self.y as F64 + (other.y as F64 - self.y as F64) * t
+		let z = self.z as F64 + (other.z as F64 - self.z as F64) * t
+		Vec3{ x: x as F32; y: y as F32; z: z as F32 }
+	}
+}
+
+/// Unit quaternion `(x, y, z, w)` representing a 3D rotation in glTF convention.
+pub struct Quat {
+	pub x: F32
+	pub y: F32
+	pub z: F32
+	pub w: F32
+}
+
+def Quat {
+	/// Constructs a `Quat`.
+	pub fun New(x: F32, y: F32, z: F32, w: F32) -> Quat {
+		Quat{
+			x: x
+			y: y
+			z: z
+			w: w
+		}
+	}
+
+	/// Returns the identity rotation `(0, 0, 0, 1)`.
+	pub fun Identity() -> Quat {
+		Quat{
+			x: 0.0 as F32
+			y: 0.0 as F32
+			z: 0.0 as F32
+			w: 1.0 as F32
+		}
+	}
+
+	/// Returns `true` when all four components are finite.
+	pub fun IsFinite(self) -> Bool {
+		IsFiniteF32(self.x) && IsFiniteF32(self.y) && IsFiniteF32(self.z) && IsFiniteF32(self.w)
+	}
+
+	/// Returns the unit-length quaternion, falling back to identity for degenerate lengths.
+	pub fun Normalized(self) -> Quat {
+		let n = NormalizeQuat4([self.x, self.y, self.z, self.w])
+		Quat{
+			x: n[0]
+			y: n[1]
+			z: n[2]
+			w: n[3]
+		}
+	}
+
+	/// Spherical linear interpolation with shortest-path hemisphere flip.
+	pub fun Slerp(self, other: Quat, t: F64) -> Quat {
+		let q = SlerpQuat4([self.x, self.y, self.z, self.w], [other.x, other.y, other.z, other.w], t)
+		Quat{
+			x: q[0]
+			y: q[1]
+			z: q[2]
+			w: q[3]
+		}
+	}
+}
+
+/// Column-major 4x4 single-precision transform matrix matching glTF and GPU layouts.
+///
+/// Column `c` occupies indices `[c * 4 .. c * 4 + 3]`, with translation in `[12, 13, 14]`.
+pub struct Mat4 {
+	pub m: Array[F32, 16]
+}
+
+def Mat4 {
+	/// Returns the 4x4 identity matrix.
+	pub fun Identity() -> Mat4 {
+		Mat4{
+			m: [
+				1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32,
+				0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32,
+				0.0 as F32, 1.0 as F32,
+			]
+		}
+	}
+
+	/// Wraps a 16-element column-major array as a `Mat4`.
+	pub fun FromArray(values: Array[F32, 16]) -> Mat4 {
+		Mat4{ m: values }
+	}
+
+	/// Builds a validated finite `Mat4` from a 16-element column-major slice.
+	pub fun FromSlice(values: Slice[F32]) -> Mat4 ! GltfError {
+		if values.Len() != 16 {
+			return .Err(GltfError.New(.InvalidFormat, "Mat4.FromSlice: expected 16 elements"))
+		}
+		var i: I64 = 0
+		for i < 16 {
+			if !IsFiniteF32(values[i]) {
+				return .Err(GltfError.New(.InvalidFormat, "Mat4.FromSlice: matrix contains non-finite element"))
+			}
+			i += 1
+		}
+		.Ok(Mat4{
+			m: [
+				values[0], values[1], values[2], values[3], values[4], values[5], values[6],
+				values[7], values[8], values[9], values[10], values[11], values[12], values[13],
+				values[14], values[15],
+			]
+		})
+	}
+
+	/// Builds a validated finite `Mat4` from a 16-element column-major list.
+	pub fun FromList(values: List[F32]) -> Mat4 ! GltfError {
+		Mat4.FromSlice(values.AsSlice())
+	}
+
+	/// Composes `T * R * S` from translation, rotation quaternion, and scale.
+	pub fun FromTrs(translation: Vec3, rotation: Quat, scale: Vec3) -> Mat4 {
+		let qx = rotation.x as F64
+		let qy = rotation.y as F64
+		let qz = rotation.z as F64
+		let qw = rotation.w as F64
+		let qlen = math.Sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+		var nx = 0.0
+		var ny = 0.0
+		var nz = 0.0
+		var nw = 1.0
+		if qlen > 1e-12 {
+			let inv = 1.0 / qlen
+			nx = qx * inv
+			ny = qy * inv
+			nz = qz * inv
+			nw = qw * inv
+		}
+		let xx = nx * nx
+		let yy = ny * ny
+		let zz = nz * nz
+		let xy = nx * ny
+		let xz = nx * nz
+		let yz = ny * nz
+		let wx = nw * nx
+		let wy = nw * ny
+		let wz = nw * nz
+		let sx = scale.x as F64
+		let sy = scale.y as F64
+		let sz = scale.z as F64
+		Mat4{
+			m: [
+				((1.0 - 2.0 * (yy + zz)) * sx) as F32,
+				(2.0 * (xy + wz) * sx) as F32,
+				(2.0 * (xz - wy) * sx) as F32,
+				0.0 as F32,
+				(2.0 * (xy - wz) * sy) as F32,
+				((1.0 - 2.0 * (xx + zz)) * sy) as F32,
+				(2.0 * (yz + wx) * sy) as F32,
+				0.0 as F32,
+				(2.0 * (xz + wy) * sz) as F32,
+				(2.0 * (yz - wx) * sz) as F32,
+				((1.0 - 2.0 * (xx + yy)) * sz) as F32,
+				0.0 as F32,
+				translation.x,
+				translation.y,
+				translation.z,
+				1.0 as F32,
+			]
+		}
+	}
+
+	/// Returns `true` when every matrix entry is finite.
+	pub fun IsFinite(self) -> Bool {
+		var i: I64 = 0
+		for i < 16 {
+			if !IsFiniteF32(self.m[i]) {
+				return false
+			}
+			i += 1
+		}
+		true
+	}
+
+	/// Multiplies two column-major 4x4 matrices (`self * rhs`).
+	pub fun Mul(self, rhs: Mat4) -> Mat4 {
+		let a = self.m
+		let b = rhs.m
+		Mat4{
+			m: [
+				a[0] * b[0] + a[4] * b[1] + a[8] * b[2] + a[12] * b[3],
+				a[1] * b[0] + a[5] * b[1] + a[9] * b[2] + a[13] * b[3],
+				a[2] * b[0] + a[6] * b[1] + a[10] * b[2] + a[14] * b[3],
+				a[3] * b[0] + a[7] * b[1] + a[11] * b[2] + a[15] * b[3],
+				a[0] * b[4] + a[4] * b[5] + a[8] * b[6] + a[12] * b[7],
+				a[1] * b[4] + a[5] * b[5] + a[9] * b[6] + a[13] * b[7],
+				a[2] * b[4] + a[6] * b[5] + a[10] * b[6] + a[14] * b[7],
+				a[3] * b[4] + a[7] * b[5] + a[11] * b[6] + a[15] * b[7],
+				a[0] * b[8] + a[4] * b[9] + a[8] * b[10] + a[12] * b[11],
+				a[1] * b[8] + a[5] * b[9] + a[9] * b[10] + a[13] * b[11],
+				a[2] * b[8] + a[6] * b[9] + a[10] * b[10] + a[14] * b[11],
+				a[3] * b[8] + a[7] * b[9] + a[11] * b[10] + a[15] * b[11],
+				a[0] * b[12] + a[4] * b[13] + a[8] * b[14] + a[12] * b[15],
+				a[1] * b[12] + a[5] * b[13] + a[9] * b[14] + a[13] * b[15],
+				a[2] * b[12] + a[6] * b[13] + a[10] * b[14] + a[14] * b[15],
+				a[3] * b[12] + a[7] * b[13] + a[11] * b[14] + a[15] * b[15],
+			]
+		}
+	}
+
+	/// Returns the transpose of this matrix.
+	pub fun Transpose(self) -> Mat4 {
+		let a = self.m
+		Mat4{
+			m: [
+				a[0], a[4], a[8], a[12], a[1], a[5], a[9], a[13], a[2], a[6], a[10], a[14], a[3],
+				a[7], a[11], a[15],
+			]
+		}
+	}
+
+	/// Inverts an affine 4x4 matrix (bottom row `[0, 0, 0, 1]`), failing closed on
+	/// singular, projective, or non-finite inputs.
+	pub fun InvertAffine(self) -> Mat4 ! GltfError {
+		if !self.IsFinite() {
+			return .Err(GltfError.New(.InvalidFormat, "Mat4.InvertAffine: non-finite matrix"))
+		}
+		let a = self.m
+		let eps = 1e-4
+		if math.Abs(a[3] as F64) > eps || math.Abs(a[7] as F64) > eps ||
+				math.Abs(a[11] as F64) > eps || math.Abs(a[15] as F64 - 1.0) > eps {
+			return .Err(GltfError.New(.InvalidFormat, "Mat4.InvertAffine: matrix is not affine"))
+		}
+		let a00 = a[0] as F64
+		let a10 = a[1] as F64
+		let a20 = a[2] as F64
+		let a01 = a[4] as F64
+		let a11 = a[5] as F64
+		let a21 = a[6] as F64
+		let a02 = a[8] as F64
+		let a12 = a[9] as F64
+		let a22 = a[10] as F64
+		let c00 = a11 * a22 - a12 * a21
+		let c01 = a02 * a21 - a01 * a22
+		let c02 = a01 * a12 - a02 * a11
+		let det = a00 * c00 + a10 * c01 + a20 * c02
+		if !IsFiniteF64(det) || math.Abs(det) <= 1e-12 {
+			return .Err(GltfError.New(.InvalidFormat, "Mat4.InvertAffine: singular matrix"))
+		}
+		let invDet = 1.0 / det
+		let inv00 = c00 * invDet
+		let inv01 = c01 * invDet
+		let inv02 = c02 * invDet
+		let inv10 = (a12 * a20 - a10 * a22) * invDet
+		let inv11 = (a00 * a22 - a02 * a20) * invDet
+		let inv12 = (a02 * a10 - a00 * a12) * invDet
+		let inv20 = (a10 * a21 - a11 * a20) * invDet
+		let inv21 = (a01 * a20 - a00 * a21) * invDet
+		let inv22 = (a00 * a11 - a01 * a10) * invDet
+		let tx = a[12] as F64
+		let ty = a[13] as F64
+		let tz = a[14] as F64
+		let itx = -(inv00 * tx + inv01 * ty + inv02 * tz)
+		let ity = -(inv10 * tx + inv11 * ty + inv12 * tz)
+		let itz = -(inv20 * tx + inv21 * ty + inv22 * tz)
+		let out = Mat4{
+			m: [
+				inv00 as F32, inv10 as F32, inv20 as F32, 0.0 as F32, inv01 as F32, inv11 as F32,
+				inv21 as F32, 0.0 as F32, inv02 as F32, inv12 as F32, inv22 as F32, 0.0 as F32,
+				itx as F32, ity as F32, itz as F32, 1.0 as F32,
+			]
+		}
+		if !out.IsFinite() {
+			return .Err(GltfError.New(.InvalidFormat, "Mat4.InvertAffine: inverse overflowed"))
+		}
+		.Ok(out)
+	}
+
+	/// Transforms a 3D point (`w = 1`), applying linear transform and translation.
+	pub fun TransformPoint(self, p: Vec3) -> Vec3 {
+		let a = self.m
+		let x = a[0] * p.x + a[4] * p.y + a[8] * p.z + a[12]
+		let y = a[1] * p.x + a[5] * p.y + a[9] * p.z + a[13]
+		let z = a[2] * p.x + a[6] * p.y + a[10] * p.z + a[14]
+		Vec3{ x: x; y: y; z: z }
+	}
+
+	/// Transforms a 3D direction vector (`w = 0`), ignoring translation.
+	pub fun TransformDir(self, d: Vec3) -> Vec3 {
+		let a = self.m
+		let x = a[0] * d.x + a[4] * d.y + a[8] * d.z
+		let y = a[1] * d.x + a[5] * d.y + a[9] * d.z
+		let z = a[2] * d.x + a[6] * d.y + a[10] * d.z
+		Vec3{ x: x; y: y; z: z }
+	}
+
+	/// Returns a flat 16-element column-major array suitable for GPU uniform buffers.
+	pub fun ToArray(self) -> Array[F32, 16] {
+		self.m
+	}
+
+	/// Exports the 16 column-major floats into a new `List[F32]`.
+	pub fun ToList(self) -> List[F32] {
+		let out = List[F32].WithCapacity(16)
+		var i: I64 = 0
+		for i < 16 {
+			out.Push(self.m[i])
+			i += 1
+		}
+		out
+	}
+
+	/// Writes all 16 column-major floats into `out[offset .. offset + 16]`.
+	pub fun WriteInto(self, var out: List[F32], offset: I64) -> Unit ! GltfError {
+		if offset < 0 || offset > out.Len() - 16 {
+			return .Err(GltfError.New(.OutOfBounds, "Mat4.WriteInto: offset out of range"))
+		}
+		var i: I64 = 0
+		for i < 16 {
+			out.Set(offset + i, self.m[i])
+			i += 1
+		}
+		.Ok(.())
+	}
+}
+
+/// Local transform pose for a single hierarchy node (TRS or raw matrix).
+pub struct JointPose {
+	pub translation: Vec3
+	pub rotation: Quat
+	pub scale: Vec3
+	pub useMatrix: Bool = false
+	pub localMatrix: Mat4 = Mat4.Identity()
+}
+
+def JointPose {
+	/// Returns the identity TRS pose.
+	pub fun Identity() -> JointPose {
+		JointPose{
+			translation: Vec3.Zero()
+			rotation: Quat.Identity()
+			scale: Vec3.One()
+		}
+	}
+
+	/// Constructs a TRS `JointPose`.
+	pub fun FromTrs(translation: Vec3, rotation: Quat, scale: Vec3) -> JointPose {
+		JointPose{ translation: translation; rotation: rotation; scale: scale }
+	}
+
+	/// Constructs a matrix-backed `JointPose`.
+	pub fun FromMatrix(matrix: Mat4) -> JointPose {
+		JointPose{
+			translation: Vec3.Zero()
+			rotation: Quat.Identity()
+			scale: Vec3.One()
+			useMatrix: true
+			localMatrix: matrix
+		}
+	}
+
+	/// Converts this pose into a column-major 4x4 local matrix.
+	pub fun ToMat4(self) -> Mat4 {
+		if self.useMatrix {
+			return self.localMatrix
+		}
+		Mat4.FromTrs(self.translation, self.rotation, self.scale)
+	}
+}

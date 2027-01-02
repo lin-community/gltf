@@ -1,0 +1,312 @@
+//! Multi-channel `AnimationEvaluator`, pose blending (`BlendPoses` / `BlendPosesInto`),
+//! and direct `EvaluateSkinPalette` entry points.
+
+import core.math
+
+/// Binds a validated `KeyframeSampler` to a target node and property channel.
+pub struct AnimationChannel {
+	pub targetNode: I64
+	pub path: ChannelPath
+	pub samplerIndex: I64
+}
+
+/// Multi-channel animation clip evaluator with clamping/looping playback,
+/// morph weights sampling, and direct `SkinningPalette` generation.
+pub struct AnimationEvaluator {
+	pub name: String
+	pub duration: F64
+	pub samplers: List[KeyframeSampler]
+	pub channels: List[AnimationChannel]
+}
+
+def AnimationEvaluator {
+	/// Builds and validates an `AnimationEvaluator` from samplers and channels.
+	pub fun New(
+		name: String,
+		samplers: List[KeyframeSampler],
+		channels: List[AnimationChannel],
+	) -> AnimationEvaluator ! GltfError {
+		var ci: I64 = 0
+		for ci < channels.Len() {
+			let ch = channels[ci]
+			if ch.samplerIndex < 0 || ch.samplerIndex >= samplers.Len() {
+				return .Err(GltfError.New(.OutOfBounds, "AnimationEvaluator: channel samplerIndex out of range"))
+			}
+			let comps = samplers[ch.samplerIndex].componentCount
+			match ch.path {
+				.Translation => {
+					if comps != 3 {
+						return .Err(GltfError.New(.InvalidFormat, "AnimationEvaluator: translation requires 3 components"))
+					}
+				}
+				.Scale => {
+					if comps != 3 {
+						return .Err(GltfError.New(.InvalidFormat, "AnimationEvaluator: scale requires 3 components"))
+					}
+				}
+				.Rotation => {
+					if comps != 4 {
+						return .Err(GltfError.New(.InvalidFormat, "AnimationEvaluator: rotation requires 4 components"))
+					}
+				}
+				.Weights => {
+					if comps <= 0 {
+						return .Err(GltfError.New(.InvalidFormat, "AnimationEvaluator: weights requires >= 1 component"))
+					}
+				}
+			}
+			ci += 1
+		}
+		var maxEnd = 0.0
+		var si: I64 = 0
+		for si < samplers.Len() {
+			let endT = samplers[si].EndTime()
+			if endT > maxEnd {
+				maxEnd = endT
+			}
+			si += 1
+		}
+		.Ok(AnimationEvaluator{
+			name: name
+			duration: maxEnd
+			samplers: samplers
+			channels: channels
+		})
+	}
+
+	/// Builds a validated `AnimationEvaluator` from `asset.animations[animIndex]`.
+	pub fun FromAsset(asset: GltfAsset, animIndex: I64) -> AnimationEvaluator ! GltfError {
+		if animIndex < 0 || animIndex >= asset.animations.Len() {
+			return .Err(GltfError.New(.OutOfBounds, "AnimationEvaluator.FromAsset: animIndex out of range"))
+		}
+		let anim = asset.animations[animIndex]
+		let sc = anim.samplers.Len()
+		let expectedComps = List[I64].WithCapacity(sc)
+		var si: I64 = 0
+		for si < sc {
+			expectedComps.Push(0)
+			si += 1
+		}
+		let channels = List[AnimationChannel].WithCapacity(anim.channels.Len())
+		var ci: I64 = 0
+		for ci < anim.channels.Len() {
+			let rc = anim.channels[ci]
+			if rc.sampler < 0 || rc.sampler >= sc {
+				return .Err(GltfError.New(.OutOfBounds, "AnimationEvaluator.FromAsset: channel sampler out of range"))
+			}
+			let path = try ParseChannelPath(rc.targetPath)
+			let comps: I64 = match path {
+				.Translation => 3
+				.Scale => 3
+				.Rotation => 4
+				.Weights => 1
+			}
+			if expectedComps[rc.sampler] == 0 {
+				expectedComps.Set(rc.sampler, comps)
+			}
+			channels.Push(AnimationChannel{ targetNode: rc.targetNode; path: path; samplerIndex: rc.sampler })
+			ci += 1
+		}
+		let samplers = List[KeyframeSampler].WithCapacity(sc)
+		si = 0
+		for si < sc {
+			let rs = anim.samplers[si]
+			var comps = expectedComps[si]
+			if comps == 0 {
+				let n = rs.inputs.Len()
+				let mult: I64 = match rs.interpolation {
+					.CubicSpline => 3
+					_ => 1
+				}
+				if n > 0 && rs.outputs.Len() % (n * mult) == 0 {
+					comps = rs.outputs.Len() / (n * mult)
+				}
+			}
+			samplers.Push(try KeyframeSampler.FromGltfSampler(rs, comps))
+			si += 1
+		}
+		AnimationEvaluator.New(anim.name, samplers, channels)
+	}
+
+	/// Returns the clip duration in seconds (maximum keyframe end time).
+	pub fun Duration(self) -> F64 {
+		self.duration
+	}
+
+	fun ResolveClipTime(self, timeSec: F64, looping: Bool) -> F64 ! GltfError {
+		if !IsFiniteF64(timeSec) {
+			return .Err(GltfError.New(.InvalidFormat, "AnimationEvaluator: timeSec must be finite"))
+		}
+		if !looping || !(self.duration > 0.0) {
+			return .Ok(timeSec)
+		}
+		let wrapped = timeSec - math.Floor(timeSec / self.duration) * self.duration
+		if wrapped < 0.0 {
+			return .Ok(0.0)
+		}
+		if wrapped > self.duration {
+			return .Ok(self.duration)
+		}
+		.Ok(wrapped)
+	}
+
+	/// Evaluates TRS channels into `outPoses` initialized from `hierarchy` rest poses.
+	pub fun EvaluatePosesInto(
+		self,
+		hierarchy: SkinHierarchy,
+		timeSec: F64,
+		looping: Bool,
+		var outPoses: List[JointPose],
+	) -> Unit ! GltfError {
+		let evalTime = try self.ResolveClipTime(timeSec, looping)
+		let nc = hierarchy.nodes.Len()
+		hierarchy.CopyRestPosesInto(var outPoses)
+		var ci: I64 = 0
+		for ci < self.channels.Len() {
+			let ch = self.channels[ci]
+			if ch.targetNode < 0 {
+				ci += 1
+				continue
+			}
+			if ch.targetNode >= nc {
+				return .Err(GltfError.New(.OutOfBounds, "AnimationEvaluator: channel targetNode out of range"))
+			}
+			match ch.path {
+				.Weights => {}
+				_ => {
+					if hierarchy.nodes[ch.targetNode].matrixLocked {
+						return .Err(GltfError.New(.InvalidFormat, "AnimationEvaluator: cannot animate matrix-defined node"))
+					}
+					var pose = outPoses[ch.targetNode]
+					pose.useMatrix = false
+					let sampler = self.samplers[ch.samplerIndex]
+					match ch.path {
+						.Translation => {
+							pose.translation = try sampler.SampleVec3(evalTime, false)
+						}
+						.Rotation => {
+							pose.rotation = try sampler.SampleQuat(evalTime, false)
+						}
+						.Scale => {
+							pose.scale = try sampler.SampleVec3(evalTime, false)
+						}
+						.Weights => {}
+					}
+					outPoses.Set(ch.targetNode, pose)
+				}
+			}
+			ci += 1
+		}
+		.Ok(.())
+	}
+
+	/// Evaluates the morph-target `Weights` channel for `targetNode`, if present.
+	/// Returns `true` when a weights channel matched `targetNode`.
+	pub fun EvaluateWeightsInto(
+		self,
+		targetNode: I64,
+		timeSec: F64,
+		looping: Bool,
+		var outWeights: List[F32],
+	) -> Bool ! GltfError {
+		let evalTime = try self.ResolveClipTime(timeSec, looping)
+		var ci: I64 = 0
+		for ci < self.channels.Len() {
+			let ch = self.channels[ci]
+			match ch.path {
+				.Weights => {
+					if ch.targetNode == targetNode {
+						try self.samplers[ch.samplerIndex].SampleWeightsInto(evalTime, false, var outWeights)
+						return .Ok(true)
+					}
+				}
+				_ => {}
+			}
+			ci += 1
+		}
+		.Ok(false)
+	}
+
+	/// Evaluates the animation clip and populates `palette` without steady-state allocations.
+	pub fun EvaluateSkinPaletteInto(
+		self,
+		hierarchy: SkinHierarchy,
+		timeSec: F64,
+		looping: Bool,
+		invMeshWorld: ?Mat4,
+		var poseScratch: List[JointPose],
+		var palette: SkinningPalette,
+	) -> Unit ! GltfError {
+		try self.EvaluatePosesInto(hierarchy, timeSec, looping, var poseScratch)
+		palette.BuildPaletteInto(hierarchy, poseScratch, invMeshWorld)
+	}
+
+	/// Directly evaluates `hierarchy` at `timeSec` and returns the computed `SkinningPalette`.
+	pub fun EvaluateSkinPalette(
+		self,
+		hierarchy: SkinHierarchy,
+		timeSec: F64,
+		looping: Bool,
+	) -> SkinningPalette ! GltfError {
+		var poses = List[JointPose].WithCapacity(hierarchy.NodeCount())
+		var palette = SkinningPalette.ForHierarchy(hierarchy)
+		try self.EvaluateSkinPaletteInto(hierarchy, timeSec, looping, .None, var poses, var palette)
+		.Ok(palette)
+	}
+}
+
+/// Blends two pose arrays into `outPoses` with `weight` in `[0.0, 1.0]`
+/// (linear translation/scale interpolation + shortest-path quaternion Slerp).
+pub fun BlendPosesInto(
+	poseA: List[JointPose],
+	poseB: List[JointPose],
+	weight: F64,
+	var outPoses: List[JointPose],
+) -> Unit ! GltfError {
+	if !IsFiniteF64(weight) || weight < 0.0 || weight > 1.0 {
+		return .Err(GltfError.New(.InvalidFormat, "BlendPoses: weight must be finite and in [0, 1]"))
+	}
+	let n = poseA.Len()
+	if poseB.Len() != n {
+		return .Err(GltfError.New(.InvalidFormat, "BlendPoses: pose lists must have equal length"))
+	}
+	let id = JointPose.Identity()
+	if outPoses.Len() != n {
+		outPoses.Clear()
+		if outPoses.Cap() < n {
+			outPoses.Reserve(n)
+		}
+		var i: I64 = 0
+		for i < n {
+			outPoses.Push(id)
+			i += 1
+		}
+	}
+	var i: I64 = 0
+	for i < n {
+		let a = poseA[i]
+		let b = poseB[i]
+		if a.useMatrix || b.useMatrix {
+			if weight >= 0.5 {
+				outPoses.Set(i, b)
+			} else {
+				outPoses.Set(i, a)
+			}
+		} else {
+			outPoses.Set(i, JointPose.FromTrs(
+				a.translation.Lerp(b.translation, weight),
+				a.rotation.Slerp(b.rotation, weight),
+				a.scale.Lerp(b.scale, weight),
+			))
+		}
+		i += 1
+	}
+	.Ok(.())
+}
+
+/// Blends two pose arrays with `weight` in `[0.0, 1.0]` and returns a new pose list.
+pub fun BlendPoses(poseA: List[JointPose], poseB: List[JointPose], weight: F64) -> List[JointPose] ! GltfError {
+	var out = List[JointPose].WithCapacity(poseA.Len())
+	try BlendPosesInto(poseA, poseB, weight, var out)
+	.Ok(out)
+}

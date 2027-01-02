@@ -1,0 +1,468 @@
+@file:When(BuildTarget.IS_TEST)
+
+import core.math
+import std.testing
+
+fun S_Near(actual: F32, expected: F64, tol: F64) -> Bool {
+	let d = actual as F64 - expected
+	d <= tol && d >= -tol
+}
+
+fun S_MakeManualNode(
+	name: String,
+	children: List[I64],
+	t: List[F32],
+	r: List[F32],
+	s: List[F32],
+	local: Mat4,
+	world: Mat4,
+) -> GltfNode {
+	GltfNode{
+		name: name
+		mesh: .None
+		children: children
+		localMatrix: local.ToList()
+		worldMatrix: world.ToList()
+		restTranslation: t
+		restRotation: r
+		restScale: s
+		hasMatrix: false
+		parentIndex: -1
+	}
+}
+
+fun S_BuildTwoJointAsset() -> GltfAsset {
+	// Joint 0 (root): identity at bind pose.
+	// Joint 1 (child of 0): bind translation (2, 0, 0), IBM translates by (-2, 0, 0).
+	let m0 = Mat4.Identity()
+	let m1 = Mat4.FromTrs(Vec3.New(2.0 as F32, 0.0 as F32, 0.0 as F32), Quat.Identity(), Vec3.One())
+	let ibm0 = Mat4.Identity()
+	let ibm1 = Mat4.FromTrs(Vec3.New(-2.0 as F32, 0.0 as F32, 0.0 as F32), Quat.Identity(), Vec3.One())
+	let ibms = List[F32].WithCapacity(32)
+	ibms.AppendSlice(ibm0.ToList().AsSlice())
+	ibms.AppendSlice(ibm1.ToList().AsSlice())
+	let n0 = S_MakeManualNode(
+		"root",
+		[1],
+		[0.0 as F32, 0.0 as F32, 0.0 as F32],
+		[0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32],
+		[1.0 as F32, 1.0 as F32, 1.0 as F32],
+		m0,
+		m0,
+	)
+	let n1 = S_MakeManualNode(
+		"child",
+		[],
+		[2.0 as F32, 0.0 as F32, 0.0 as F32],
+		[0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32],
+		[1.0 as F32, 1.0 as F32, 1.0 as F32],
+		m1,
+		m1,
+	)
+	let skin = GltfSkin{
+		name: "arm"
+		skeleton: .Some(0)
+		joints: [0, 1]
+		inverseBindMatrices: ibms
+	}
+	GltfAsset{
+		scenes: [GltfScene{ name: "main"; roots: [0] }]
+		defaultScene: 0
+		nodes: [n0, n1]
+		meshes: []
+		materials: []
+		textures: []
+		images: []
+		skins: [skin]
+		animations: []
+		cameras: []
+	}
+}
+
+@Test
+fun TestMat4TrsMulInvertAndTransforms(t: ^testing.Test) {
+	// 90 deg rotation around Z: q = (0, 0, sin(pi/4), cos(pi/4))
+	let s45 = math.Sqrt(0.5) as F32
+	let rotZ90 = Quat.New(0.0 as F32, 0.0 as F32, s45, s45)
+	let trs = Mat4.FromTrs(
+		Vec3.New(10.0 as F32, 20.0 as F32, 30.0 as F32),
+		rotZ90,
+		Vec3.New(2.0 as F32, 3.0 as F32, 4.0 as F32),
+	)
+	// Point (1, 0, 0): scale -> (2, 0, 0), rotZ90 -> (0, 2, 0), translate -> (10, 22, 30)
+	let p = trs.TransformPoint(Vec3.New(1.0 as F32, 0.0 as F32, 0.0 as F32))
+	t.Assert(S_Near(p.x, 10.0, 1e-4) && S_Near(p.y, 22.0, 1e-4) && S_Near(p.z, 30.0, 1e-4), "TransformPoint")
+
+	// Direction (1, 0, 0): ignores translation -> (0, 2, 0)
+	let d = trs.TransformDir(Vec3.New(1.0 as F32, 0.0 as F32, 0.0 as F32))
+	t.Assert(S_Near(d.x, 0.0, 1e-4) && S_Near(d.y, 2.0, 1e-4) && S_Near(d.z, 0.0, 1e-4), "TransformDir")
+
+	// InvertAffine: trs * inv(trs) == Identity
+	let inv = match trs.InvertAffine() {
+		.Ok(m) => m
+		.Err(e) => {
+			t.Fail("InvertAffine failed: " + e.ToString())
+			return
+		}
+	}
+	let prod = trs.Mul(inv)
+	let id = Mat4.Identity()
+	var i: I64 = 0
+	for i < 16 {
+		t.Assert(S_Near(prod.m[i], id.m[i] as F64, 1e-4), "M * inv(M) == I")
+		i += 1
+	}
+
+	// Transpose involution and flat GPU export
+	let trT = trs.Transpose()
+	t.Assert(S_Near(trT.m[3], 10.0, 1e-5) && S_Near(trT.m[7], 20.0, 1e-5), "Transpose translation row")
+	let arr = trs.ToArray()
+	let lst = trs.ToList()
+	t.Equal(lst.Len(), 16, "ToList len")
+	var gpuBuf = List[F32].WithCapacity(32)
+	i = 0
+	for i < 32 {
+		gpuBuf.Push(0.0 as F32)
+		i += 1
+	}
+	match trs.WriteInto(var gpuBuf, 16) {
+		.Ok(_) => {
+			i = 0
+			for i < 16 {
+				t.Assert(S_Near(gpuBuf[16 + i], arr[i] as F64, 1e-6), "WriteInto exact copy")
+				i += 1
+			}
+		}
+		.Err(e) => t.Fail("WriteInto failed: " + e.ToString())
+	}
+}
+
+@Test
+fun TestSkinHierarchyAndAnalyticalPalette(t: ^testing.Test) {
+	let asset = S_BuildTwoJointAsset()
+	let hier = match SkinHierarchy.FromAsset(asset, 0) {
+		.Ok(h) => h
+		.Err(e) => {
+			t.Fail("SkinHierarchy.FromAsset failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(hier.JointCount(), 2, "joint count")
+	t.Equal(hier.NodeCount(), 2, "node count")
+	t.Equal(hier.topoOrder[0], 0, "root precedes child")
+	t.Equal(hier.topoOrder[1], 1, "child follows root")
+	t.Equal(hier.nodes[1].parentNode, 0, "child parent")
+
+	// Rotate root by +90 deg around Z; child stays at local translation (2, 0, 0).
+	// World(child) = RotZ(90) * Trans(2, 0, 0) => origin at (0, 2, 0), axes rotated +90Z.
+	// JointMat(child) = World(child) * IBM(child) = RotZ(90) * Trans(2,0,0) * Trans(-2,0,0) = RotZ(90)!
+	// Now also translate child locally by (3, 0, 0) (delta +1 along X):
+	// World(child) = RotZ(90) * Trans(3, 0, 0)
+	// JointMat(child) = RotZ(90) * Trans(3,0,0) * Trans(-2,0,0) = RotZ(90) * Trans(1,0,0)
+	// Applying JointMat(child) to bind vertex (2, 0, 0):
+	// Trans(-2,0,0) -> (0,0,0) -> Trans(3,0,0) -> (3,0,0) -> RotZ(90) -> (0, 3, 0)!
+	let s45 = math.Sqrt(0.5) as F32
+	let poses: List[JointPose] = [
+		JointPose.FromTrs(
+			Vec3.Zero(),
+			Quat.New(0.0 as F32, 0.0 as F32, s45, s45),
+			Vec3.One(),
+		),
+		JointPose.FromTrs(
+			Vec3.New(3.0 as F32, 0.0 as F32, 0.0 as F32),
+			Quat.Identity(),
+			Vec3.One(),
+		),
+	]
+	var palette = SkinningPalette.ForHierarchy(hier)
+	match palette.BuildPaletteInto(hier, poses, .None) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail("BuildPaletteInto failed: " + e.ToString())
+			return
+		}
+	}
+	let j1 = match palette.MatrixAt(1) {
+		.Ok(m) => m
+		.Err(e) => {
+			t.Fail("MatrixAt failed: " + e.ToString())
+			return
+		}
+	}
+	let skinned = j1.TransformPoint(Vec3.New(2.0 as F32, 0.0 as F32, 0.0 as F32))
+	t.Assert(
+		S_Near(skinned.x, 0.0, 1e-4) && S_Near(skinned.y, 3.0, 1e-4) && S_Near(skinned.z, 0.0, 1e-4),
+		"analytical parent rotation + child translation * IBM",
+	)
+
+	// Optional inverse mesh world transform: shift mesh world by (+10, 0, 0) => invMeshWorld = (-10, 0, 0)
+	let invMesh = Mat4.FromTrs(Vec3.New(-10.0 as F32, 0.0 as F32, 0.0 as F32), Quat.Identity(), Vec3.One())
+	match palette.BuildPaletteInto(hier, poses, .Some(invMesh)) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail("BuildPaletteInto with invMeshWorld failed: " + e.ToString())
+			return
+		}
+	}
+	let j1Mesh = match palette.MatrixAt(1) {
+		.Ok(m) => m
+		.Err(_) => Mat4.Identity()
+	}
+	let skinnedMesh = j1Mesh.TransformPoint(Vec3.New(2.0 as F32, 0.0 as F32, 0.0 as F32))
+	t.Assert(S_Near(skinnedMesh.x, -10.0, 1e-4) && S_Near(skinnedMesh.y, 3.0, 1e-4), "invMeshWorld applied")
+
+	// WritePaletteF32Into zero-realloc steady state
+	var flat: List[F32] = []
+	match palette.WritePaletteF32Into(var flat) {
+		.Ok(_) => t.Equal(flat.Len(), 32, "flat GPU palette len")
+		.Err(e) => t.Fail("WritePaletteF32Into failed: " + e.ToString())
+	}
+	let cap0 = flat.Cap()
+	match palette.WritePaletteF32Into(var flat) {
+		.Ok(_) => t.Equal(flat.Cap(), cap0, "WritePaletteF32Into steady-state zero realloc")
+		.Err(e) => t.Fail("WritePaletteF32Into 2nd call failed: " + e.ToString())
+	}
+
+	// Bind pose palette should be identity for both joints since restWorld * IBM == I
+	match palette.BuildBindPoseInto(hier, .None) {
+		.Ok(_) => {
+			let b1 = match palette.MatrixAt(1) {
+				.Ok(m) => m
+				.Err(_) => Mat4.Identity()
+			}
+			t.Assert(S_Near(b1.m[0], 1.0, 1e-5) && S_Near(b1.m[12], 0.0, 1e-5), "bind pose identity")
+		}
+		.Err(e) => t.Fail("BuildBindPoseInto failed: " + e.ToString())
+	}
+}
+
+@Test
+fun TestKeyframeSamplerStepLinearSlerpAndCubicSpline(t: ^testing.Test) {
+	// 1. Step interpolation
+	let stepSampler = match KeyframeSampler.New(
+		[0.0 as F32, 1.0 as F32, 2.0 as F32],
+		[
+			1.0 as F32, 2.0 as F32, 3.0 as F32, 4.0 as F32, 5.0 as F32, 6.0 as F32, 7.0 as F32,
+			8.0 as F32, 9.0 as F32,
+		],
+		.Step,
+		3,
+	) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("step sampler failed: " + e.ToString())
+			return
+		}
+	}
+	let sv = match stepSampler.SampleVec3(0.99, false) {
+		.Ok(v) => v
+		.Err(_) => Vec3.Zero()
+	}
+	t.Assert(S_Near(sv.x, 1.0, 1e-5) && S_Near(sv.y, 2.0, 1e-5) && S_Near(sv.z, 3.0, 1e-5), "Step holds k0")
+
+	// 2. Linear Vec3 with clamping & looping (including negative wrapped time)
+	let linSampler = match KeyframeSampler.New(
+		[0.0 as F32, 2.0 as F32],
+		[0.0 as F32, 0.0 as F32, 0.0 as F32, 4.0 as F32, 8.0 as F32, 12.0 as F32],
+		.Linear,
+		3,
+	) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("linear sampler failed: " + e.ToString())
+			return
+		}
+	}
+	let lvMid = match linSampler.SampleVec3(1.0, false) {
+		.Ok(v) => v
+		.Err(_) => Vec3.Zero()
+	}
+	t.Assert(S_Near(lvMid.x, 2.0, 1e-5) && S_Near(lvMid.y, 4.0, 1e-5) && S_Near(lvMid.z, 6.0, 1e-5), "Linear mid")
+	let lvClamp = match linSampler.SampleVec3(5.0, false) {
+		.Ok(v) => v
+		.Err(_) => Vec3.Zero()
+	}
+	t.Assert(S_Near(lvClamp.x, 4.0, 1e-5), "Linear clamp past end")
+	let lvLoop = match linSampler.SampleVec3(2.5, true) {
+		.Ok(v) => v
+		.Err(_) => Vec3.Zero()
+	}
+	t.Assert(S_Near(lvLoop.x, 1.0, 1e-4), "Linear looping wrap")
+	let lvNegLoop = match linSampler.SampleVec3(-0.5, true) {
+		.Ok(v) => v
+		.Err(_) => Vec3.Zero()
+	}
+	t.Assert(S_Near(lvNegLoop.x, 3.0, 1e-4), "Linear negative looping wrap")
+
+	// 3. Linear Quat Slerp shortest-path hemisphere flip:
+	// q0 = identity (0,0,0,1), q1 = negated 90deg Z (-0, -0, -sin(45), -cos(45)).
+	// Dot(q0, q1) = -cos(45) < 0; shortest path must flip q1 -> midpoint is +45deg Z!
+	let s45 = math.Sqrt(0.5) as F32
+	let slerpSampler = match KeyframeSampler.New(
+		[0.0 as F32, 1.0 as F32],
+		[0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, -s45, -s45],
+		.Linear,
+		4,
+	) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("slerp sampler failed: " + e.ToString())
+			return
+		}
+	}
+	let qMid = match slerpSampler.SampleQuat(0.5, false) {
+		.Ok(q) => q
+		.Err(_) => Quat.Identity()
+	}
+	let expectedZ = math.Sin(3.141592653589793 / 8.0)
+	let expectedW = math.Cos(3.141592653589793 / 8.0)
+	t.Assert(
+		S_Near(qMid.z, expectedZ, 1e-4) && S_Near(qMid.w, expectedW, 1e-4),
+		"Slerp shortest-path hemisphere flip (+45 deg, not -135 deg)",
+	)
+
+	// 4. CubicSpline Hermite exact midpoint + tangent evaluation:
+	// t0=0, t1=2 (dt=2), v0=(0,0,0), b0=(3,0,0), a1=(-3,0,0), v1=(2,0,0)
+	// At s=0.5: h00=0.5, h10=0.125, h01=0.5, h11=-0.125
+	// x(0.5) = 0.5*0 + 0.125*(2*3) + 0.5*2 + (-0.125)*(2*(-3)) = 0 + 0.75 + 1.0 + 0.75 = 2.5
+	let cubicSampler = match KeyframeSampler.New(
+		[0.0 as F32, 2.0 as F32],
+		[
+			0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 3.0 as F32,
+			0.0 as F32, 0.0 as F32, -3.0 as F32, 0.0 as F32, 0.0 as F32, 2.0 as F32, 0.0 as F32,
+			0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32,
+		],
+		.CubicSpline,
+		3,
+	) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("cubic sampler failed: " + e.ToString())
+			return
+		}
+	}
+	let cv = match cubicSampler.SampleVec3(1.0, false) {
+		.Ok(v) => v
+		.Err(_) => Vec3.Zero()
+	}
+	t.Assert(S_Near(cv.x, 2.5, 1e-5), "CubicSpline Hermite exact midpoint with tangents")
+
+	// 5. CubicSpline Quat outputs normalized unit quaternion
+	let cubicQ = match KeyframeSampler.New(
+		[0.0 as F32, 1.0 as F32],
+		[
+			0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32,
+			1.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32,
+			0.5 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32, s45, s45, 0.0 as F32, 0.0 as F32,
+			0.0 as F32, 0.0 as F32,
+		],
+		.CubicSpline,
+		4,
+	) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("cubic quat sampler failed: " + e.ToString())
+			return
+		}
+	}
+	let cq = match cubicQ.SampleQuat(0.5, false) {
+		.Ok(q) => q
+		.Err(_) => Quat.Identity()
+	}
+	let qNorm = math.Sqrt(cq.x as F64 * cq.x as F64 + cq.y as F64 * cq.y as F64 + cq.z as F64 * cq.z as F64 + cq.w as F64 * cq.w as F64)
+	t.Assert(qNorm > 0.9999 && qNorm < 1.0001, "CubicSpline quat normalized")
+}
+
+@Test
+fun TestAnimationEvaluatorBlendingWeightsAndParity(t: ^testing.Test) {
+	// Parity against existing SampleSkinMatrices on 64-joint GLB!
+	let asset = match Load(A_BuildSkinAnim64Glb(true), Limits.Default()) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail("load 64-joint glb failed: " + e.ToString())
+			return
+		}
+	}
+	let hier = match SkinHierarchy.FromAsset(asset, 0) {
+		.Ok(h) => h
+		.Err(e) => {
+			t.Fail("SkinHierarchy 64 failed: " + e.ToString())
+			return
+		}
+	}
+	let eval = match AnimationEvaluator.FromAsset(asset, 0) {
+		.Ok(ev) => ev
+		.Err(e) => {
+			t.Fail("AnimationEvaluator 64 failed: " + e.ToString())
+			return
+		}
+	}
+	let palette = match eval.EvaluateSkinPalette(hier, 0.65, false) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("EvaluateSkinPalette failed: " + e.ToString())
+			return
+		}
+	}
+	var flatNew: List[F32] = []
+	match palette.WritePaletteF32Into(var flatNew) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("WritePaletteF32Into failed: " + e.ToString())
+	}
+	var flatOld: List[F32] = []
+	match SampleSkinMatrices(asset, 0, 0, 0.65, var flatOld) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("SampleSkinMatrices failed: " + e.ToString())
+	}
+	t.Equal(flatNew.Len(), flatOld.Len(), "parity len")
+	var i: I64 = 0
+	for i < flatNew.Len() {
+		t.Assert(S_Near(flatNew[i], flatOld[i] as F64, 1e-4), "parity with SampleSkinMatrices")
+		i += 1
+	}
+
+	// BlendPoses + Weights channel evaluation
+	let s45 = math.Sqrt(0.5) as F32
+	let poseA: List[JointPose] = [JointPose.FromTrs(Vec3.Zero(), Quat.Identity(), Vec3.One())]
+	let poseB: List[JointPose] = [
+		JointPose.FromTrs(
+			Vec3.New(4.0 as F32, 0.0 as F32, 0.0 as F32),
+			Quat.New(0.0 as F32, 0.0 as F32, s45, s45),
+			Vec3.New(3.0 as F32, 3.0 as F32, 3.0 as F32),
+		),
+	]
+	let blended = match BlendPoses(poseA, poseB, 0.5) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("BlendPoses failed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(S_Near(blended[0].translation.x, 2.0, 1e-5), "BlendPoses translation")
+	t.Assert(S_Near(blended[0].scale.x, 2.0, 1e-5), "BlendPoses scale")
+	t.Assert(S_Near(blended[0].rotation.z, math.Sin(3.141592653589793 / 8.0), 1e-4), "BlendPoses slerp")
+
+	let wSampler = match KeyframeSampler.New([0.0 as F32, 1.0 as F32], [0.0 as F32, 1.0 as F32, 1.0 as F32, 0.2 as F32], .Linear, 2) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("weights sampler failed: " + e.ToString())
+			return
+		}
+	}
+	let wEval = match AnimationEvaluator.New("morph", [wSampler], [AnimationChannel{ targetNode: 0; path: .Weights; samplerIndex: 0 }]) {
+		.Ok(ev) => ev
+		.Err(e) => {
+			t.Fail("weights evaluator failed: " + e.ToString())
+			return
+		}
+	}
+	var weights: List[F32] = []
+	match wEval.EvaluateWeightsInto(0, 0.5, false, var weights) {
+		.Ok(found) => {
+			t.Assert(found, "weights channel found")
+			t.Equal(weights.Len(), 2, "weights count")
+			t.Assert(S_Near(weights[0], 0.5, 1e-5) && S_Near(weights[1], 0.6, 1e-5), "weights linear")
+		}
+		.Err(e) => t.Fail("EvaluateWeightsInto failed: " + e.ToString())
+	}
+}

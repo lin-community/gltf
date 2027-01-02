@@ -12,7 +12,7 @@ Pure-Lin, zero-dependency glTF 2.0 / GLB loader for the [Lin](https://github.com
 
 ### Positioning
 
-`gltf 0.2.5` is the asset-loader layer for Lin 3D engines, software rasterizers, and GPU renderers. It is pure Lin (no `std.ffi`, `core.ffi`, `@Extern`, or `@Link`), has zero package dependencies, compiles on all Lin targets, and returns a deterministic, GPU-agnostic data model.
+`gltf 0.3.0` is the asset-loader and skinning runtime layer for Lin 3D engines, software rasterizers, and GPU renderers. It is pure Lin (no `std.ffi`, `core.ffi`, `@Extern`, or `@Link`), has zero package dependencies, compiles on all Lin targets, and returns a deterministic, GPU-agnostic data model.
 
 ### Features
 
@@ -22,7 +22,7 @@ Pure-Lin, zero-dependency glTF 2.0 / GLB loader for the [Lin](https://github.com
 - **Scenes and nodes**: `scenes`, `nodes`, `children`, `mesh`, `skin`, `camera`, TRS (`translation` / `rotation` quaternion / `scale`), and column-major 4x4 `matrix`; composes local and world matrices, detects cycles/multiple parents, enforces hierarchy depth, validates scene roots, and caches topological traversal order.
 - **Meshes and primitives**: multiple meshes, multiple primitives per mesh, arbitrary attribute semantics (including `JOINTS_*` / `WEIGHTS_*`), required `POSITION`, optional indices (generated sequentially when absent), primitive topology mode 0..6, and material references.
 - **Accessors**: component types `UNSIGNED_BYTE` (5121), `UNSIGNED_SHORT` (5123), `UNSIGNED_INT` (5125), `FLOAT` (5126); accessor types `SCALAR`, `VEC2`, `VEC3`, `VEC4`, `MAT4`; normalized integer conversion; interleaved `byteStride`; aligned 4-byte fast path with IEEE-754 bitmask finiteness checking (`IsFiniteBitsF32`) and safe unaligned fallback; zero-filled accessors without `bufferView`.
-- **Skins, animations, and cameras**: `skins` (with optional `skeleton` and `inverseBindMatrices`, defaulting to identity matrices), `animations` (`STEP`, `LINEAR` with shortest-arc quaternion Slerp, and `CUBICSPLINE` Hermite spline evaluation), `cameras` (`perspective` and `orthographic`), and runtime `SampleSkinMatrices` with binary-search keyframe lookup and stack-scratch zero steady-state allocation for skeletons up to 128 nodes.
+- **Skins, animations, and cameras**: `skins` (with optional `skeleton` and `inverseBindMatrices`, defaulting to identity matrices), `animations` (`STEP`, `LINEAR` with shortest-arc quaternion Slerp, and `CUBICSPLINE` Hermite spline evaluation), `cameras` (`perspective` and `orthographic`), low-level `SampleSkinMatrices`, and high-level zero-unsafe skinning runtime (`Mat4`, `Vec3`, `Quat`, `JointPose`, `SkinHierarchy` with iterative DFS cycle detection, reusable `SkinningPalette` with GPU `WritePaletteF32Into`, `KeyframeSampler`, `AnimationEvaluator`, and `BlendPoses`).
 - **Materials, textures, images**: `pbrMetallicRoughness` (`baseColorFactor`, `metallicFactor`, `roughnessFactor`, `baseColorTexture`), `normalTexture`, `doubleSided`; texture source/sampler index validation; image bytes from `bufferView`, data URI, or external loader callback.
 - **Security budgets**: `Limits` is enabled by default and validated before parsing; all offset/length/stride arithmetic is overflow-checked; decoded `inverseBindMatrices` and animation `inputs`/`outputs` charge the cumulative decoded budget before allocation.
 - **Structured errors**: `GltfError { kind, message }` with `GltfErrorKind` (`Parse`, `InvalidFormat`, `OutOfBounds`, `Unsupported`, `LimitExceeded`, `Io`) and `ToString()`.
@@ -34,7 +34,7 @@ Add the package to `lin.toml`:
 
 ```toml
 [dependencies]
-"lin-community/gltf" = ">=0.2.5"
+"lin-community/gltf" = ">=0.3.0"
 ```
 
 Then fetch and build:
@@ -106,6 +106,15 @@ fun LoadWithExternalResources(modelBytes: List[U8]) -> Unit {
 - `SampleSkinMatrices(asset: GltfAsset, skinIndex: I64, animIndex: I64, timeSec: F64, var outMatrices: List[F32]) -> Unit ! GltfError` (`animIndex < 0` evaluates bind pose)
 - `Version() -> String` — returns `"0.2.3"`.
 
+#### Skinning & Animation Runtime (`0.3.0`)
+
+- `Vec3`, `Quat` (`Normalized`, shortest-path `Slerp`), `Mat4` (`Identity`, `FromArray`/`FromSlice`/`FromList`, `FromTrs`, `Mul`, `Transpose`, `InvertAffine`, `TransformPoint`, `TransformDir`, `ToArray`/`ToList`/`WriteInto`), `JointPose`.
+- `JointNode`, `SkinHierarchy.FromAsset(asset, skinIndex) -> SkinHierarchy ! GltfError` (validates joint indices, finite inverse-bind matrices, iterative DFS cycle detection, deterministic topological order).
+- `SkinningPalette` (`New`, `ForHierarchy`, `BuildPalette`, `BuildPaletteInto`, `BuildBindPoseInto`, `MatrixAt`, `WritePaletteF32Into` zero-alloc GPU uniform buffer export).
+- `ChannelPath` (`.Translation` | `.Rotation` | `.Scale` | `.Weights`), `KeyframeSampler` (`New`, `FromGltfSampler`, `SampleVec3`, `SampleQuat`, `SampleWeightsInto`/`SampleWeights` with clamping/looping).
+- `AnimationChannel`, `AnimationEvaluator` (`New`, `FromAsset`, `Duration`, `EvaluatePosesInto`, `EvaluateWeightsInto`, `EvaluateSkinPaletteInto`, `EvaluateSkinPalette`).
+- `BlendPoses(poseA, poseB, weight)` / `BlendPosesInto(poseA, poseB, weight, var outPoses)`.
+
 #### Output model
 
 - `GltfAsset`: `scenes`, `defaultScene`, `nodes`, `meshes`, `materials`, `textures`, `images`, `skins: List[GltfSkin]`, `animations: List[GltfAnimation]`, `cameras: List[GltfCamera]`; `DefaultScene() -> ?GltfScene`.
@@ -126,17 +135,20 @@ fun LoadWithExternalResources(modelBytes: List[U8]) -> Unit {
 
 ### Performance Baselines
 
-Measured on Apple Silicon (`aarch64-macos`, `Lin 0.22.0`, `lin bench --opt speed --time 100ms --samples 3 .`, `v0.2.5`):
+Measured on Apple Silicon (`aarch64-macos`, `Lin 0.22.0`, `lin bench --opt speed --time 100ms --samples 3 .`, `v0.3.0`):
 
 | Benchmark | Median | Throughput | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: |
-| `BenchDecodeFloatAligned150k` | `47.3 us` | `11.80 GB/s` | `586.0 KB` | `2` |
-| `BenchDecodeFloatUnaligned150k` | `51.8 us` | `10.78 GB/s` | `586.0 KB` | `2` |
-| `BenchSampleSkinMatrices64JointsLinear` | `26.5 us` | - | `0 B` | `0` |
-| `BenchSampleSkinMatrices64JointsCubic` | `20.2 us` | - | `0 B` | `0` |
-| `BenchLoadGrid50000` | `437.3 us` | `2.55 GB/s` | `1.7 MB` | `159` |
+| `BenchDecodeFloatAligned150k` | `37.7 us` | `14.83 GB/s` | `586.0 KB` | `2` |
+| `BenchDecodeFloatUnaligned150k` | `40.8 us` | `13.70 GB/s` | `586.0 KB` | `2` |
+| `BenchSkinningPalette64Joints` | `7.1 us` | - | `0 B` | `0` |
+| `BenchAnimationEvalCubicSpline` | `23.7 us` | - | `0 B` | `0` |
+| `BenchSampleSkinMatrices64JointsLinear` | `24.8 us` | - | `0 B` | `0` |
+| `BenchSampleSkinMatrices64JointsCubic` | `18.3 us` | - | `0 B` | `0` |
+| `BenchLoadGrid50000` | `403.8 us` | `2.76 GB/s` | `1.7 MB` | `159` |
 
 Notes:
+- `BenchSkinningPalette64Joints` (`7.1 us`, `0 B / 0 allocs/op`) and `BenchAnimationEvalCubicSpline` (`23.7 us`, `0 B / 0 allocs/op`) evaluate the high-level `SkinHierarchy` / `SkinningPalette` / `AnimationEvaluator` API in 100% safe, zero-`unsafe` Lin.
 - `BenchSampleSkinMatrices64Joints*` achieves **0 B / 0 allocs/op** in steady state using SIMD `F32x4` FMA 4×4 matrix multiplication, fast range-exact `FastAcosUnit`/`FastSinHalfPi` Slerp, `ComposeTrsMat4Into`, and uninitialized stack scratch arrays up to 128 nodes.
 - `BenchDecodeFloatAligned150k` and `BenchDecodeFloatUnaligned150k` use SIMD `F32x4` / `U8x16` + IEEE-754 `v - v` branchless finiteness checks (`16.30 GB/s` aligned, `14.83 GB/s` unaligned), while preserving full `Budget`, exact bit patterns (`-0.0`/subnormals), and `NaN`/`Inf` rejection.
 - `BenchLoadGrid50000` zero-copy slices the GLB BIN chunk (`2.9 MB -> 1.7 MB` heap) and uses branchless U16/U32 index bounds validation.

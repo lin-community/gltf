@@ -1,0 +1,470 @@
+@file:When(BuildTarget.IS_TEST)
+
+import core.mem
+import std.testing
+
+fun SN_F32FromBits(bits: U32) -> F32 {
+	// SAFETY: F32 and U32 are both 4-byte plain value types; BitCast produces exact IEEE-754 special values for negative tests.
+	unsafe {
+		mem.BitCast[F32, U32](bits)
+	}
+}
+
+fun SN_F64FromBits(bits: U64) -> F64 {
+	// SAFETY: F64 and U64 are both 8-byte plain value types; BitCast produces exact IEEE-754 NaN/Inf for negative tests.
+	unsafe {
+		mem.BitCast[F64, U64](bits)
+	}
+}
+
+fun SN_ExpectHierErr(t: ^testing.Test, label: String, res: SkinHierarchy ! GltfError, expected: GltfErrorKind) {
+	match res {
+		.Ok(_) => t.Fail(label + ": expected " + GltfErrorKindName(expected) + ", got Ok")
+		.Err(e) => t.Equal(GltfErrorKindName(e.kind), GltfErrorKindName(expected), label + ": " + e.message)
+	}
+}
+
+fun SN_ExpectSamplerErr(t: ^testing.Test, label: String, res: KeyframeSampler ! GltfError, expected: GltfErrorKind) {
+	match res {
+		.Ok(_) => t.Fail(label + ": expected " + GltfErrorKindName(expected) + ", got Ok")
+		.Err(e) => t.Equal(GltfErrorKindName(e.kind), GltfErrorKindName(expected), label + ": " + e.message)
+	}
+}
+
+fun SN_MakeEmptyAssetWith(nodes: List[GltfNode], skins: List[GltfSkin]) -> GltfAsset {
+	GltfAsset{
+		scenes: []
+		defaultScene: -1
+		nodes: nodes
+		meshes: []
+		materials: []
+		textures: []
+		images: []
+		skins: skins
+		animations: []
+		cameras: []
+	}
+}
+
+@Test
+fun TestSkinHierarchyFailClosedNegativeCases(t: ^testing.Test) {
+	let id = Mat4.Identity()
+	let baseAsset = S_BuildTwoJointAsset()
+
+	// 1. Out-of-range skin index
+	SN_ExpectHierErr(t, "negative skin index", SkinHierarchy.FromAsset(baseAsset, -1), .OutOfBounds)
+	SN_ExpectHierErr(t, "high skin index", SkinHierarchy.FromAsset(baseAsset, 1), .OutOfBounds)
+
+	// 2. Empty joints
+	let emptyJointAsset = SN_MakeEmptyAssetWith(baseAsset.nodes, [
+		GltfSkin{
+			name: "empty"
+			skeleton: .None
+			joints: []
+			inverseBindMatrices: []
+		},
+	])
+	SN_ExpectHierErr(t, "empty joints", SkinHierarchy.FromAsset(emptyJointAsset, 0), .InvalidFormat)
+
+	// 3. Out-of-range joint node index & skeleton root index
+	let oobJointAsset = SN_MakeEmptyAssetWith(baseAsset.nodes, [
+		GltfSkin{
+			name: "oob"
+			skeleton: .None
+			joints: [0, 99]
+			inverseBindMatrices: baseAsset.skins[0].inverseBindMatrices
+		},
+	])
+	SN_ExpectHierErr(t, "oob joint node", SkinHierarchy.FromAsset(oobJointAsset, 0), .OutOfBounds)
+
+	let oobSkelAsset = SN_MakeEmptyAssetWith(baseAsset.nodes, [
+		GltfSkin{
+			name: "oobSkel"
+			skeleton: .Some(5)
+			joints: [0, 1]
+			inverseBindMatrices: baseAsset.skins[0].inverseBindMatrices
+		},
+	])
+	SN_ExpectHierErr(t, "oob skeleton root", SkinHierarchy.FromAsset(oobSkelAsset, 0), .OutOfBounds)
+
+	// 4. Mismatched inverse-bind matrix count
+	let badIbmCountAsset = SN_MakeEmptyAssetWith(baseAsset.nodes, [
+		GltfSkin{
+			name: "shortIbm"
+			skeleton: .None
+			joints: [0, 1]
+			inverseBindMatrices: id.ToList()
+		},
+	])
+	SN_ExpectHierErr(t, "ibm count mismatch", SkinHierarchy.FromAsset(badIbmCountAsset, 0), .InvalidFormat)
+
+	// 5. Non-finite NaN and Inf in inverse-bind matrices
+	let nanF32 = SN_F32FromBits(0x7FC00000u32)
+	let infF32 = SN_F32FromBits(0x7F800000u32)
+	let nanIbm = id.ToList()
+	nanIbm.Set(12, nanF32)
+	let nanIbmAsset = SN_MakeEmptyAssetWith([baseAsset.nodes[0]], [
+		GltfSkin{
+			name: "nanIbm"
+			skeleton: .None
+			joints: [0]
+			inverseBindMatrices: nanIbm
+		},
+	])
+	SN_ExpectHierErr(t, "NaN IBM", SkinHierarchy.FromAsset(nanIbmAsset, 0), .InvalidFormat)
+
+	let infIbm = id.ToList()
+	infIbm.Set(0, infF32)
+	let infIbmAsset = SN_MakeEmptyAssetWith([baseAsset.nodes[0]], [
+		GltfSkin{
+			name: "infIbm"
+			skeleton: .None
+			joints: [0]
+			inverseBindMatrices: infIbm
+		},
+	])
+	SN_ExpectHierErr(t, "Inf IBM", SkinHierarchy.FromAsset(infIbmAsset, 0), .InvalidFormat)
+
+	// 6. Cyclic joint hierarchy (2-cycle 0 -> 1 -> 0 caught by iterative DFS!)
+	let cyc0 = GltfNode{
+		name: "c0"
+		mesh: .None
+		children: [1]
+		localMatrix: id.ToList()
+		worldMatrix: id.ToList()
+	}
+	let cyc1 = GltfNode{
+		name: "c1"
+		mesh: .None
+		children: [0]
+		localMatrix: id.ToList()
+		worldMatrix: id.ToList()
+	}
+	let cycAsset = SN_MakeEmptyAssetWith([cyc0, cyc1], [
+		GltfSkin{
+			name: "cyc"
+			skeleton: .None
+			joints: [0, 1]
+			inverseBindMatrices: baseAsset.skins[0].inverseBindMatrices
+		},
+	])
+	SN_ExpectHierErr(t, "2-node cycle", SkinHierarchy.FromAsset(cycAsset, 0), .InvalidFormat)
+
+	// 7. Self-cycle 0 -> 0
+	let selfNode = GltfNode{
+		name: "s0"
+		mesh: .None
+		children: [0]
+		localMatrix: id.ToList()
+		worldMatrix: id.ToList()
+	}
+	let selfAsset = SN_MakeEmptyAssetWith([selfNode], [
+		GltfSkin{
+			name: "self"
+			skeleton: .None
+			joints: [0]
+			inverseBindMatrices: id.ToList()
+		},
+	])
+	SN_ExpectHierErr(t, "self cycle", SkinHierarchy.FromAsset(selfAsset, 0), .InvalidFormat)
+
+	// 8. 3-node cycle 0 -> 1 -> 2 -> 0
+	let t0 = GltfNode{
+		name: "t0"
+		mesh: .None
+		children: [1]
+		localMatrix: id.ToList()
+		worldMatrix: id.ToList()
+	}
+	let t1 = GltfNode{
+		name: "t1"
+		mesh: .None
+		children: [2]
+		localMatrix: id.ToList()
+		worldMatrix: id.ToList()
+	}
+	let t2 = GltfNode{
+		name: "t2"
+		mesh: .None
+		children: [0]
+		localMatrix: id.ToList()
+		worldMatrix: id.ToList()
+	}
+	let cyc3Asset = SN_MakeEmptyAssetWith([t0, t1, t2], [
+		GltfSkin{
+			name: "cyc3"
+			skeleton: .None
+			joints: [0]
+			inverseBindMatrices: id.ToList()
+		},
+	])
+	SN_ExpectHierErr(t, "3-node cycle", SkinHierarchy.FromAsset(cyc3Asset, 0), .InvalidFormat)
+}
+
+@Test
+fun TestSamplerEvaluatorAndMat4FailClosedCases(t: ^testing.Test) {
+	let nanF32 = SN_F32FromBits(0x7FC00000u32)
+	let infF32 = SN_F32FromBits(0x7F800000u32)
+	let nanF64 = SN_F64FromBits(0x7FF8000000000000u64)
+	let infF64 = SN_F64FromBits(0x7FF0000000000000u64)
+
+	// 1. Empty / unsorted / non-finite sampler inputs & mismatched outputs
+	SN_ExpectSamplerErr(t, "empty inputs", KeyframeSampler.New([], [], .Linear, 3), .InvalidFormat)
+	SN_ExpectSamplerErr(
+		t,
+		"unsorted inputs",
+		KeyframeSampler.New(
+			[1.0 as F32, 0.5 as F32],
+			[0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 1.0 as F32, 1.0 as F32],
+			.Linear,
+			3,
+		),
+		.InvalidFormat,
+	)
+	SN_ExpectSamplerErr(
+		t,
+		"NaN input timestamp",
+		KeyframeSampler.New([nanF32], [0.0 as F32, 0.0 as F32, 0.0 as F32], .Linear, 3),
+		.InvalidFormat,
+	)
+	SN_ExpectSamplerErr(
+		t,
+		"Inf output value",
+		KeyframeSampler.New([0.0 as F32], [infF32, 0.0 as F32, 0.0 as F32], .Linear, 3),
+		.InvalidFormat,
+	)
+	SN_ExpectSamplerErr(
+		t,
+		"mismatched cubic output len",
+		KeyframeSampler.New([0.0 as F32], [0.0 as F32, 0.0 as F32, 0.0 as F32], .CubicSpline, 3),
+		.InvalidFormat,
+	)
+
+	// 2. Non-finite evaluation timestamps rejected
+	let validSampler = match KeyframeSampler.New(
+		[0.0 as F32, 1.0 as F32],
+		[0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32],
+		.Linear,
+		3,
+	) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("valid sampler failed: " + e.ToString())
+			return
+		}
+	}
+	match validSampler.SampleVec3(nanF64, false) {
+		.Ok(_) => t.Fail("expected NaN timeSec error")
+		.Err(e) => t.Equal(GltfErrorKindName(e.kind), "InvalidFormat")
+	}
+	match validSampler.SampleVec3(infF64, true) {
+		.Ok(_) => t.Fail("expected Inf timeSec error")
+		.Err(e) => t.Equal(GltfErrorKindName(e.kind), "InvalidFormat")
+	}
+
+	// 3. Matrix-locked node cannot be animated; BlendPoses rejects invalid weight / length
+	let id = Mat4.Identity()
+	let lockedNode = GltfNode{
+		name: "locked"
+		mesh: .None
+		children: []
+		localMatrix: id.ToList()
+		worldMatrix: id.ToList()
+		hasMatrix: true
+	}
+	let lockedAsset = SN_MakeEmptyAssetWith([lockedNode], [
+		GltfSkin{
+			name: "s"
+			skeleton: .None
+			joints: [0]
+			inverseBindMatrices: id.ToList()
+		},
+	])
+	let lockedHier = match SkinHierarchy.FromAsset(lockedAsset, 0) {
+		.Ok(h) => h
+		.Err(e) => {
+			t.Fail("lockedHier failed: " + e.ToString())
+			return
+		}
+	}
+	let ev = match AnimationEvaluator.New(
+		"bad",
+		[validSampler],
+		[AnimationChannel{ targetNode: 0; path: .Translation; samplerIndex: 0 }],
+	) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail("ev failed: " + e.ToString())
+			return
+		}
+	}
+	match ev.EvaluateSkinPalette(lockedHier, 0.5, false) {
+		.Ok(_) => t.Fail("expected matrix-locked rejection")
+		.Err(e) => t.Equal(GltfErrorKindName(e.kind), "InvalidFormat")
+	}
+
+	// 4. Mat4.InvertAffine rejects singular and non-affine matrices; BlendPoses rejects bad weights
+	let singular = Mat4.FromTrs(Vec3.Zero(), Quat.Identity(), Vec3.New(0.0 as F32, 1.0 as F32, 1.0 as F32))
+	match singular.InvertAffine() {
+		.Ok(_) => t.Fail("expected singular matrix rejection")
+		.Err(e) => t.Equal(GltfErrorKindName(e.kind), "InvalidFormat")
+	}
+	let proj = Mat4.FromArray([
+		1.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32,
+		0.0 as F32, 0.0 as F32, 0.0 as F32, 1.0 as F32, 0.0 as F32, 0.0 as F32, 0.0 as F32,
+		0.0 as F32, 1.0 as F32,
+	])
+	match proj.InvertAffine() {
+		.Ok(_) => t.Fail("expected non-affine matrix rejection")
+		.Err(e) => t.Equal(GltfErrorKindName(e.kind), "InvalidFormat")
+	}
+	match BlendPoses([JointPose.Identity()], [JointPose.Identity()], nanF64) {
+		.Ok(_) => t.Fail("expected NaN blend weight rejection")
+		.Err(e) => t.Equal(GltfErrorKindName(e.kind), "InvalidFormat")
+	}
+	match BlendPoses([JointPose.Identity()], [JointPose.Identity()], 1.5) {
+		.Ok(_) => t.Fail("expected >1 blend weight rejection")
+		.Err(e) => t.Equal(GltfErrorKindName(e.kind), "InvalidFormat")
+	}
+	match BlendPoses([JointPose.Identity()], [], 0.5) {
+		.Ok(_) => t.Fail("expected mismatched pose len rejection")
+		.Err(e) => t.Equal(GltfErrorKindName(e.kind), "InvalidFormat")
+	}
+}
+
+@When(BuildTarget.HAS_THREADS)
+@Test
+fun TestSkinHierarchyConcurrentRaceEvaluation(t: ^testing.Test) {
+	let asset = match Load(A_BuildSkinAnim64Glb(true), Limits.Default()) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail("load failed: " + e.ToString())
+			return
+		}
+	}
+	let hier = match SkinHierarchy.FromAsset(asset, 0) {
+		.Ok(h) => h
+		.Err(e) => {
+			t.Fail("hierarchy failed: " + e.ToString())
+			return
+		}
+	}
+	let eval = match AnimationEvaluator.FromAsset(asset, 0) {
+		.Ok(ev) => ev
+		.Err(e) => {
+			t.Fail("evaluator failed: " + e.ToString())
+			return
+		}
+	}
+	let w0 = spawn {
+		var poses = List[JointPose].WithCapacity(hier.NodeCount())
+		var pal = SkinningPalette.ForHierarchy(hier)
+		var out: List[F32] = []
+		var i: I64 = 0
+		var ok = true
+		for i < 150 {
+			let tm = (i % 100) as F64 * 0.015
+			match eval.EvaluateSkinPaletteInto(hier, tm, true, .None, var poses, var pal) {
+				.Ok(_) => {
+					match pal.WritePaletteF32Into(var out) {
+						.Ok(_) => {
+							if out.Len() != 64 * 16 || !A_AllFinite(out) {
+								ok = false
+							}
+						}
+						.Err(_) => {
+							ok = false
+						}
+					}
+				}
+				.Err(_) => {
+					ok = false
+				}
+			}
+			i += 1
+		}
+		ok
+	}
+	let w1 = spawn {
+		var poses = List[JointPose].WithCapacity(hier.NodeCount())
+		var pal = SkinningPalette.ForHierarchy(hier)
+		var i: I64 = 0
+		var ok = true
+		for i < 150 {
+			let tm = (i % 100) as F64 * 0.02
+			match eval.EvaluateSkinPaletteInto(hier, tm, false, .None, var poses, var pal) {
+				.Ok(_) => {
+					if pal.Len() != 64 {
+						ok = false
+					}
+				}
+				.Err(_) => {
+					ok = false
+				}
+			}
+			i += 1
+		}
+		ok
+	}
+	let w2 = spawn {
+		var pal = SkinningPalette.ForHierarchy(hier)
+		var i: I64 = 0
+		var ok = true
+		for i < 150 {
+			match pal.BuildBindPoseInto(hier, .None) {
+				.Ok(_) => {
+					if pal.Len() != 64 {
+						ok = false
+					}
+				}
+				.Err(_) => {
+					ok = false
+				}
+			}
+			i += 1
+		}
+		ok
+	}
+	let w3 = spawn {
+		var posesA = List[JointPose].WithCapacity(hier.NodeCount())
+		var posesB = List[JointPose].WithCapacity(hier.NodeCount())
+		var blended = List[JointPose].WithCapacity(hier.NodeCount())
+		var pal = SkinningPalette.ForHierarchy(hier)
+		var i: I64 = 0
+		var ok = true
+		for i < 100 {
+			let tA = (i % 50) as F64 * 0.01
+			let tB = tA + 0.5
+			match eval.EvaluatePosesInto(hier, tA, true, var posesA) {
+				.Ok(_) => {}
+				.Err(_) => {
+					ok = false
+				}
+			}
+			match eval.EvaluatePosesInto(hier, tB, true, var posesB) {
+				.Ok(_) => {}
+				.Err(_) => {
+					ok = false
+				}
+			}
+			match BlendPosesInto(posesA, posesB, 0.35, var blended) {
+				.Ok(_) => {}
+				.Err(_) => {
+					ok = false
+				}
+			}
+			match pal.BuildPaletteInto(hier, blended, .None) {
+				.Ok(_) => {}
+				.Err(_) => {
+					ok = false
+				}
+			}
+			i += 1
+		}
+		ok
+	}
+	t.Assert(w0.Join(), "concurrent race worker 0")
+	t.Assert(w1.Join(), "concurrent race worker 1")
+	t.Assert(w2.Join(), "concurrent race worker 2")
+	t.Assert(w3.Join(), "concurrent race worker 3")
+}

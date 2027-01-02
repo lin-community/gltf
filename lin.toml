@@ -1,10 +1,10 @@
 [package]
 name = "gltf"
-version = "0.2.5"
+version = "0.3.0"
 lin = ">=0.22.0"
 entry = "src"
-description = "Pure-Lin glTF 2.0 / GLB loader with safe limits, accessors, node transforms, materials, textures, skins, keyframe animations, cameras, and GPU-agnostic decoded output."
-description_zh = "纯 Lin 实现的 glTF 2.0 / GLB 加载器，内置安全上限、访问器解码、节点变换、材质纹理、骨骼蒙皮、关键帧动画、相机与 GPU 无关输出。"
+description = "Pure-Lin glTF 2.0 / GLB loader and skinning runtime with safe limits, accessors, node transforms, Mat4/SkinHierarchy/SkinningPalette, Step/Linear/CubicSpline animation evaluation, materials, textures, and cameras."
+description_zh = "纯 Lin 实现的 glTF 2.0 / GLB 加载器与骨骼动画运行时，内置安全上限、访问器解码、Mat4/SkinHierarchy/SkinningPalette、Step/Linear/CubicSpline 动画求值与姿态混合、材质纹理及相机解析。"
 license = "Apache-2.0"
 
 [dependencies]
